@@ -30,6 +30,10 @@ segunda instância em dev) e use `127.0.0.1:51820#TOKEN` no convidado.
 
 ## Build do executável (Windows)
 
+Para receber atualizações automáticas pelo Only, baixe o arquivo
+`Only-<versão>-setup.exe` da [página de releases](https://github.com/gabrielnoah01/Dc2/releases/latest).
+A versão portátil avisa quando há uma atualização e abre a página de download.
+
 ```bash
 npm run dist
 ```
@@ -58,9 +62,50 @@ Para testar o empacotamento sem gerar instalador (gera a pasta descompactada):
 npm run dist:dir
 ```
 
-> O Controle Inteligente de Aplicativos do Windows pode bloquear o instalador e o
-> portátil quando a versão estiver sem assinatura. Para rodar o projeto a partir
-> do código neste caso, use `npm ci` e depois `npm start` na pasta do Only.
+Builds locais podem sair sem assinatura. Se o Windows bloquear uma dessas versões,
+você pode rodar o projeto pelo código com `npm ci` e depois `npm start`.
+
+### Gerar uma release assinada
+
+O mantenedor assina o Only com um certificado Authenticode emitido por uma autoridade
+pública. Configure o certificado de assinatura de código no repositório Pessoal do
+Windows do mantenedor ou do agente de build, com acesso à chave privada pelo token
+ou pelo provedor de assinatura. No PowerShell, informe o thumbprint desse certificado
+e gere os arquivos para validação local.
+
+```powershell
+Get-ChildItem -Recurse Cert: -CodeSigningCert | Select-Object Subject, Thumbprint
+$env:ONLY_WINDOWS_CERT_THUMBPRINT = "<thumbprint do certificado>"
+npm run dist:signed
+```
+
+Para publicar, incremente a versão no `package.json` e no `package-lock.json`.
+Com `GH_TOKEN` configurado para o repositório, `npm run release` envia os arquivos
+para um rascunho em GitHub Releases, que o mantenedor pode revisar e publicar.
+A assinatura ocorre antes de o `electron-builder` gerar o `latest.yml` e o mapa
+de blocos. O empacotamento valida as assinaturas do aplicativo, do instalador e
+do portátil.
+
+O workflow **Validar release Windows** também pode assinar e testar os arquivos em
+um agente Windows do GitHub. Configure um perfil **Public Trust** no [Microsoft
+Artifact Signing](https://learn.microsoft.com/pt-br/azure/artifact-signing/quickstart),
+conforme a disponibilidade para o país do mantenedor. Adicione as entradas abaixo
+em **Settings → Secrets and variables → Actions**.
+
+- Em **Variables**, adicione `ONLY_AZURE_SIGNING_ENDPOINT`, `ONLY_AZURE_SIGNING_ACCOUNT`,
+  `ONLY_AZURE_SIGNING_PROFILE` e `ONLY_WINDOWS_SIGNING_PUBLISHER` (o campo Subject
+  completo do certificado).
+- Em **Secrets**, adicione `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` e `AZURE_CLIENT_SECRET` da
+  identidade de serviço com permissão de assinar nesse perfil.
+
+Execute o workflow com a opção **assinar**. Para publicar pelo GitHub, anexe os
+quatro arquivos do artefato `only-windows-x64` à mesma release.
+
+Ao instalar uma versão assinada, o Windows usa sua cadeia de confiança normal e
+o Only passa a verificar o editor nas atualizações seguintes. O usuário
+pode instalar direto pelo arquivo da release. Mantenha o mesmo nome de editor
+nas próximas releases. Quem teve uma versão antiga bloqueada pode baixar o novo
+instalador assinado assim que a release for publicada.
 
 ## Link de convite
 
