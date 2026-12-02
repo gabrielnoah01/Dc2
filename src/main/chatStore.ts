@@ -2,9 +2,13 @@ import { app } from 'electron';
 import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
+  closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   rmSync,
   statSync,
@@ -48,6 +52,7 @@ interface Meta {
 
 /** Teto do pacote de histórico enviado a quem entra (imagens dominam o tamanho). */
 const HISTORY_BUDGET_BYTES = 8 * 1024 * 1024;
+const HISTORY_READ_BYTES = 64 * 1024;
 
 let current: { meta: Meta; dir: string } | null = null;
 
@@ -63,36 +68,34 @@ function conversationDir(id: string): string {
 // Conversas
 // ---------------------------------------------------------------------------
 
-export function listConversations(): ConversationSummary[] {
+function* listMetadata(): Generator<Meta> {
   const root = rootDir();
-  if (!existsSync(root)) return [];
+  if (!existsSync(root)) return;
 
-  const summaries: ConversationSummary[] = [];
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    const summary = summarize(entry.name);
-    if (summary) summaries.push(summary);
+    const meta = readMeta(entry.name);
+    if (meta?.id === entry.name) yield meta;
   }
-  // Mais recente primeiro: é o que a pessoa quase sempre quer continuar.
+}
+
+export function listConversations(): ConversationSummary[] {
+  const summaries: ConversationSummary[] = [];
+  for (const meta of listMetadata()) {
+    const dir = conversationDir(meta.id);
+    const messageCount = countLines(join(dir, 'messages.jsonl'));
+    if (messageCount === 0) continue;
+    summaries.push({
+      ...meta,
+      messageCount,
+      attachmentBytes: directorySize(join(dir, 'attachments')),
+    });
+  }
   return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-function summarize(id: string): ConversationSummary | null {
-  try {
-    const meta = readMeta(id);
-    if (!meta) return null;
-    return {
-      ...meta,
-      messageCount: countLines(join(conversationDir(id), 'messages.jsonl')),
-      attachmentBytes: directorySize(join(conversationDir(id), 'attachments')),
-    };
-  } catch {
-    return null;
-  }
-}
-
 /** Abre uma conversa existente ou cria uma nova. */
-export function openConversation(options: { id?: string; name?: string }): ConversationSummary {
+export function openConversation(options: { id?: string; name?: string }): void {
   const id = options.id && existsSync(conversationDir(options.id)) ? options.id : randomUUID();
   const dir = conversationDir(id);
   mkdirSync(join(dir, 'attachments'), { recursive: true });
@@ -107,8 +110,6 @@ export function openConversation(options: { id?: string; name?: string }): Conve
 
   current = { meta, dir };
   writeMeta(meta);
-
-  return summarize(id) ?? { ...meta, messageCount: 0, attachmentBytes: 0 };
 }
 
 export function closeConversation(): void {
@@ -146,9 +147,14 @@ export function clearMessages(id: string): void {
  */
 export function pruneEmptyConversations(): number {
   let removed = 0;
-  for (const conversation of listConversations()) {
+  for (const conversation of listMetadata()) {
     if (conversation.id === current?.meta.id) continue;
-    if (conversation.messageCount > 0) continue;
+    const path = join(conversationDir(conversation.id), 'messages.jsonl');
+    try {
+      if ((statSync(path, { throwIfNoEntry: false })?.size ?? 0) > 0) continue;
+    } catch {
+      continue; // Um arquivo inacessível não é uma conversa vazia.
+    }
     deleteConversation(conversation.id);
     removed += 1;
   }
@@ -161,7 +167,7 @@ export function pruneConversations(retentionDays: RetentionDays): string[] {
   const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
   const removed: string[] = [];
 
-  for (const conversation of listConversations()) {
+  for (const conversation of listMetadata()) {
     if (conversation.id === current?.meta.id) continue;
     if (conversation.updatedAt >= cutoff) continue;
     deleteConversation(conversation.id);
@@ -209,34 +215,31 @@ export function appendMessage(message: ChatMessage): ChatMessage {
 export function recentMessages(limit: number): ChatMessage[] {
   if (!current || limit <= 0) return [];
 
-  const messages = readAllMessages().slice(-limit);
+  const messages: ChatMessage[] = [];
   let budget = HISTORY_BUDGET_BYTES;
 
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const attachment = messages[index].attachment;
-    if (!attachment) continue;
-
-    if (attachment.size > budget) {
-      // Sem espaço: vai o descritor, e o cliente pede a imagem se quiser ver.
-      messages[index] = { ...messages[index], attachment: { ...attachment, dataUrl: undefined } };
-      continue;
+  for (const message of readNewestMessages(current.dir)) {
+    const attachment = message.attachment;
+    if (attachment) {
+      const dataUrl = attachment.size <= budget ? readAttachment(attachment) : null;
+      if (dataUrl) budget -= attachment.size;
+      message.attachment = { ...attachment, dataUrl: dataUrl ?? undefined };
     }
 
-    const dataUrl = readAttachment(attachment);
-    if (dataUrl) {
-      budget -= attachment.size;
-      messages[index] = { ...messages[index], attachment: { ...attachment, dataUrl } };
-    }
+    messages.push(message);
+    if (messages.length >= limit) break;
   }
 
-  return messages;
+  return messages.reverse();
 }
 
 /** Imagem cheia de uma mensagem específica, para carregar sob demanda. */
 export function attachmentDataUrl(messageId: string): string | null {
   if (!current) return null;
-  const message = readAllMessages().find((entry) => entry.id === messageId);
-  return message?.attachment ? readAttachment(message.attachment) : null;
+  for (const message of readNewestMessages(current.dir)) {
+    if (message.id === messageId) return message.attachment ? readAttachment(message.attachment) : null;
+  }
+  return null;
 }
 
 /**
@@ -276,18 +279,63 @@ export function pruneMessages(retentionDays: RetentionDays): number {
 // Disco
 // ---------------------------------------------------------------------------
 
+/** Lê do fim para o início, juntando os bytes da linha antes de decodificar UTF-8. */
+function* readNewestMessages(dir: string): Generator<ChatMessage> {
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(dir, 'messages.jsonl'), 'r');
+    let position = fstatSync(fd).size;
+    const buffer = Buffer.allocUnsafe(HISTORY_READ_BYTES);
+    const empty = Buffer.alloc(0);
+    let carry = empty;
+
+    while (position > 0) {
+      const size = Math.min(position, buffer.length);
+      position -= size;
+      const chunk = buffer.subarray(0, readSync(fd, buffer, 0, size, position));
+      let end = chunk.length;
+
+      for (let newline = chunk.lastIndexOf(10); newline >= 0; newline = chunk.lastIndexOf(10, end - 1)) {
+        const part = chunk.subarray(newline + 1, end);
+        const line = carry.length ? Buffer.concat([part, carry]) : part;
+        const message = parseMessage(line.toString('utf-8'));
+        if (message) yield message;
+        carry = empty;
+        end = newline;
+        if (end === 0) break;
+      }
+
+      if (end > 0) carry = Buffer.concat([chunk.subarray(0, end), carry]);
+    }
+
+    const first = parseMessage(carry.toString('utf-8'));
+    if (first) yield first;
+  } catch {
+    // Sem arquivo ou com uma falha de leitura, o que já foi lido continua válido.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function parseMessage(line: string): ChatMessage | null {
+  if (!line.trim()) return null;
+  try {
+    const message = JSON.parse(line) as ChatMessage | null;
+    return message && typeof message.id === 'string' ? message : null;
+  } catch {
+    // Um append interrompido pode deixar a última linha incompleta.
+    return null;
+  }
+}
+
 function readAllMessages(): ChatMessage[] {
   if (!current) return [];
   try {
     const raw = readFileSync(join(current.dir, 'messages.jsonl'), 'utf-8');
     const messages: ChatMessage[] = [];
     for (const line of raw.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        messages.push(JSON.parse(line) as ChatMessage);
-      } catch {
-        // Linha truncada (queda de energia no meio de um append): ignora.
-      }
+      const message = parseMessage(line);
+      if (message) messages.push(message);
     }
     return messages;
   } catch {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { Attachment, ChatMessage } from '@shared/protocol';
 import { MAX_CHAT_LENGTH } from '@shared/constants';
 import type { ChatPayload, OutgoingAttachment } from '@shared/ipc';
@@ -14,7 +14,7 @@ interface Props {
   onSend(payload: ChatPayload): void;
 }
 
-export function ChatPanel({ messages, selfId, compact, onSend }: Props) {
+export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, onSend }: Props) {
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<OutgoingAttachment | null>(null);
   const [busy, setBusy] = useState(false);
@@ -83,24 +83,12 @@ export function ChatPanel({ messages, selfId, compact, onSend }: Props) {
           </p>
         )}
         {messages.map((message) => (
-          <div key={message.id} className="animate-fade-up text-sm leading-relaxed">
-            <span
-              className={`font-medium ${message.fromId === selfId ? 'text-accent' : 'text-slate-200'}`}
-            >
-              {message.username}
-            </span>
-            <span className="ml-2 text-[11px] text-slate-600">{formatTime(message.ts)}</span>
-            {message.text && (
-              <p className="whitespace-pre-wrap break-words text-slate-300">{message.text}</p>
-            )}
-            {message.attachment && (
-              <AttachmentView
-                messageId={message.id}
-                attachment={message.attachment}
-                onOpen={setLightbox}
-              />
-            )}
-          </div>
+          <MessageRow
+            key={message.id}
+            message={message}
+            isOwn={message.fromId === selfId}
+            onOpen={setLightbox}
+          />
         ))}
         <div ref={bottomRef} />
       </div>
@@ -192,7 +180,33 @@ export function ChatPanel({ messages, selfId, compact, onSend }: Props) {
       )}
     </section>
   );
-}
+});
+
+const messageTime = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+const MessageRow = memo(function MessageRow({ message, isOwn, onOpen }: {
+  message: ChatMessage;
+  isOwn: boolean;
+  onOpen(dataUrl: string): void;
+}) {
+  const sentAt = new Date(message.ts);
+  return (
+    <div className="animate-fade-up text-sm leading-relaxed">
+      <span className={`font-medium ${isOwn ? 'text-accent' : 'text-slate-200'}`}>
+        {message.username}
+      </span>
+      <span className="ml-2 text-[11px] text-slate-600">
+        {Number.isNaN(sentAt.getTime()) ? '' : messageTime.format(sentAt)}
+      </span>
+      {message.text && (
+        <p className="whitespace-pre-wrap break-words text-slate-300">{message.text}</p>
+      )}
+      {message.attachment && (
+        <AttachmentView messageId={message.id} attachment={message.attachment} onOpen={onOpen} />
+      )}
+    </div>
+  );
+});
 
 /**
  * Imagem da mensagem. Do histórico antigo pode vir só o descritor (sem os
@@ -236,6 +250,8 @@ function AttachmentView({
       <img
         src={attachment.dataUrl}
         alt={attachment.name}
+        loading="lazy"
+        decoding="async"
         className="max-h-64 w-full object-contain"
         // Reserva o espaço certo antes de decodificar: evita o chat pular.
         width={attachment.width || undefined}
@@ -243,10 +259,6 @@ function AttachmentView({
       />
     </button>
   );
-}
-
-function formatTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 }
 
 function formatSize(bytes: number): string {

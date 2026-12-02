@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './Icons';
 import { useSettings } from '../state/settings';
 import { useWindowActivity } from '../state/windowActivity';
@@ -26,7 +26,7 @@ interface Props {
  * o trabalho mais caro que o app faz. Quem entrou pela conversa e não quer
  * assistir a ninguém pode zerar esse custo sem sair da sala.
  */
-export function ScreenShareView({ tiles }: Props) {
+export const ScreenShareView = memo(function ScreenShareView({ tiles }: Props) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   /** Telas que a pessoa fechou de propósito. */
@@ -165,7 +165,7 @@ export function ScreenShareView({ tiles }: Props) {
       )}
     </section>
   );
-}
+});
 
 /**
  * As telas fechadas viram uma faixa de botões.

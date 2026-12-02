@@ -1,17 +1,23 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { UpdateStatus } from '@shared/ipc';
 import { useSession } from './state/store';
 import { HomeScreen } from './screens/HomeScreen';
-import { ServerScreen } from './screens/ServerScreen';
 import { UpdateBanner } from './components/UpdateBanner';
 import { UpdateScreen } from './components/UpdateScreen';
 import { ReconnectBanner } from './components/ReconnectBanner';
-import { SettingsScreen } from './screens/SettingsScreen';
 import { Splash } from './components/Splash';
 import { TitleBar } from './components/TitleBar';
 import { initSettings, useSettings } from './state/settings';
 import { applyRuntimeSettings, applyRoomFeatures } from './webrtc/runtime';
 import { playCue } from './sounds';
+
+const SettingsScreen = lazy(() => import('./screens/SettingsScreen'));
+let ServerScreen: typeof import('./screens/ServerScreen').ServerScreen | undefined;
+
+/** Carrega a sala antes de abrir o socket, para receber a sinalização desde a entrada. */
+async function prepareRoom(): Promise<void> {
+  ServerScreen ??= (await import('./screens/ServerScreen')).ServerScreen;
+}
 
 export function App() {
   const role = useSession((s) => s.role);
@@ -31,17 +37,16 @@ export function App() {
   const settingsOpen = useSettings((s) => s.open);
   const setSettingsOpen = useSettings((s) => s.setOpen);
 
-  const settings = useSettings((s) => s.settings);
   const settingsLoaded = useSettings((s) => s.loaded);
 
   useEffect(() => {
+    applyRuntimeSettings(useSettings.getState().settings);
+    const unsubscribe = useSettings.subscribe((state, previous) => {
+      if (state.settings !== previous.settings) applyRuntimeSettings(state.settings);
+    });
     void initSettings();
+    return unsubscribe;
   }, []);
-
-  // Código fora do React (WebRTC) lê daqui.
-  useEffect(() => {
-    applyRuntimeSettings(settings);
-  }, [settings]);
 
   // Eventos do main valem para as duas telas — assinamos uma vez só.
   useEffect(() => {
@@ -104,9 +109,13 @@ export function App() {
       <UpdateBanner status={update} />
       <ReconnectBanner />
       <div className="min-h-0 flex-1">
-        {role === null ? <HomeScreen /> : <ServerScreen />}
+        {role === null ? <HomeScreen prepareRoom={prepareRoom} /> : ServerScreen && <ServerScreen />}
       </div>
-      {settingsOpen && <SettingsScreen onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <Suspense>
+          <SettingsScreen onClose={() => setSettingsOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -35,6 +35,7 @@ import {
   IncomingSignal,
   JoinServerOptions,
   JoinServerResult,
+  ReconnectedSession,
   ReconnectStatus,
   Role,
   ScreenSource,
@@ -47,6 +48,7 @@ import {
   buildInviteCode,
   buildInviteUrl,
   generateToken,
+  inviteLabel,
   parseInvite,
 } from '../../shared/inviteLink';
 
@@ -86,9 +88,6 @@ type ReconnectPlan =
  */
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 20_000, 30_000, 30_000];
 const MAX_ATTEMPTS = RETRY_DELAYS_MS.length;
-
-/** Quanto tempo uma sala caída ainda vale um "quer voltar?" na tela inicial. */
-const LAST_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 let plan: ReconnectPlan | null = null;
 let retryTimer: NodeJS.Timeout | null = null;
@@ -137,6 +136,34 @@ function planFromLastSession(last: LastSession): ReconnectPlan | null {
     port: last.port,
     token: last.token,
     conversationId: last.conversationId,
+  };
+}
+
+async function connectFromPlan(saved: ReconnectPlan): Promise<ActionResult<ReconnectedSession>> {
+  if (saved.role === 'guest') {
+    const result = await rejoin(saved.invite, saved.username);
+    if (!result.ok) return result;
+    return { ok: true, data: { state: 'reconnected', role: 'guest', ...result.data } };
+  }
+
+  const result = await startHostSession(
+    { username: saved.username, port: saved.port, conversationId: saved.conversationId },
+    saved.token,
+  );
+  if (!result.ok) return result;
+
+  const { selfId, participants, features, token: _token, ...connection } = result.data;
+  return {
+    ok: true,
+    data: {
+      state: 'reconnected',
+      role: 'host',
+      selfId,
+      participants,
+      screenSharerIds: [],
+      features,
+      connection,
+    },
   };
 }
 
@@ -210,29 +237,13 @@ async function runRetry(): Promise<boolean> {
   });
 
   try {
-    const result = await (current.role === 'host'
-      ? startHostSession(
-          {
-            username: current.username,
-            port: current.port,
-            conversationId: current.conversationId,
-          },
-          current.token,
-        )
-      : rejoin(current.invite, current.username));
+    const result = await connectFromPlan(current);
 
     retrying = false;
 
     if (result.ok) {
-      rememberSession(true, retryReason); // ainda "em aberto": só o leave limpa
-      emitReconnect({
-        state: 'reconnected',
-        role: current.role,
-        selfId: result.data.selfId,
-        participants: result.data.participants,
-        screenSharerIds: 'screenSharerIds' in result.data ? result.data.screenSharerIds : [],
-        features: result.data.features,
-      });
+      rememberSession(true, 'o app fechou no meio da conversa');
+      emitReconnect(result.data);
       return true;
     }
     retryReason = result.error;
@@ -262,15 +273,8 @@ function giveUp(reason: string): void {
  * sala quanto para o convite da tela inicial depois de o app ter fechado.
  */
 async function reconnectNow(): Promise<ActionResult<null>> {
-  if (!plan) {
-    const last = loadSettings().app.lastSession;
-    const rebuilt = last ? planFromLastSession(last) : null;
-    if (!rebuilt) return { ok: false, error: 'não há sala recente para voltar' };
-    plan = rebuilt;
-    attempt = 0;
-    retryReason = last?.reason ?? '';
-    await disposeSession();
-  }
+  if (session || retrying) return { ok: false, error: 'já existe uma conexão em andamento' };
+  if (!plan) return resumeLastSession();
 
   clearRetryTimer();
   // Um clique não gasta tentativa: quem está olhando a tela merece paciência.
@@ -278,6 +282,25 @@ async function reconnectNow(): Promise<ActionResult<null>> {
 
   const ok = await runRetry();
   return ok ? { ok: true, data: null } : { ok: false, error: retryReason };
+}
+
+/** O cartão da tela inicial faz uma tentativa e permanece disponível se falhar. */
+async function resumeLastSession(): Promise<ActionResult<null>> {
+  const last = loadSettings().app.lastSession;
+  const saved = last ? planFromLastSession(last) : null;
+  if (!saved) return { ok: false, error: 'não há sala recente para voltar' };
+
+  retrying = true;
+  try {
+    const result = await connectFromPlan(saved);
+    if (!result.ok) return result;
+    plan ??= saved;
+    rememberSession(true, 'o app fechou no meio da conversa');
+    emitReconnect(result.data);
+    return { ok: true, data: null };
+  } finally {
+    retrying = false;
+  }
 }
 
 /** O usuário preferiu voltar para a tela inicial. */
@@ -289,14 +312,6 @@ async function cancelReconnect(): Promise<void> {
   const label = plan.label;
   forgetPlan();
   emitReconnect({ state: 'failed', reason, label });
-}
-
-function getLastSession(): LastSession | null {
-  const last = loadSettings().app.lastSession;
-  if (!last) return null;
-  // Uma sala de ontem não interessa mais a ninguém.
-  if (Date.now() - last.endedAt > LAST_SESSION_TTL_MS) return null;
-  return last;
 }
 
 function forgetLastSession(): void {
@@ -340,7 +355,6 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.leave, () => leaveSession());
   ipcMain.handle(IPC.reconnectNow, () => reconnectNow());
   ipcMain.handle(IPC.cancelReconnect, () => cancelReconnect());
-  ipcMain.handle(IPC.getLastSession, () => getLastSession());
   ipcMain.handle(IPC.listJoinRequests, () =>
     session?.role === 'host' ? (session.host?.listJoinRequests() ?? []) : [],
   );
@@ -361,11 +375,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.requestAttachment, (_event, messageId: string) =>
     requestAttachment(messageId),
   );
-  ipcMain.handle(IPC.listConversations, () => {
-    // Conversa sem mensagem nenhuma é ruído na hora de escolher o que restaurar.
-    pruneEmptyConversations();
-    return listConversations().filter((conversation) => conversation.messageCount > 0);
-  });
+  ipcMain.handle(IPC.listConversations, () => listConversations());
   ipcMain.handle(IPC.deleteConversation, (_event, id: string) => deleteConversation(id));
   ipcMain.handle(IPC.clearConversation, (_event, id: string) => clearMessages(id));
 
@@ -446,7 +456,6 @@ async function startHostSession(
   // A conversa recém-aberta já está protegida: a limpeza pula a que está em uso.
   pruneConversations(chat.conversationRetentionDays);
   pruneEmptyConversations();
-  startRetentionTimer();
 
   const host = new HostServer(token, options.username, {
     onParticipants: (participants: Participant[]) =>
@@ -469,11 +478,13 @@ async function startHostSession(
   try {
     await host.start(options.port);
   } catch (error) {
+    closeConversation();
     return { ok: false, error: describePortError(error, options.port) };
   }
 
   session = { role: 'host', host };
   generation += 1;
+  startRetentionTimer();
 
   const localIp = resolveLocalIp() ?? '127.0.0.1';
   plan = {
@@ -494,7 +505,7 @@ async function startHostSession(
   // A sala abre na hora com o link de rede local, que já basta para o caso mais
   // comum. UPnP e IP público levam segundos e chegam depois, por evento — antes
   // isso segurava a tela por até 8s à toa.
-  void resolveNetworkInBackground(options.port, token);
+  void resolveNetworkInBackground(host, options.port, token);
 
   return {
     ok: true,
@@ -516,7 +527,7 @@ async function startHostSession(
 }
 
 /** Descobre acesso pela internet sem segurar a abertura da sala. */
-async function resolveNetworkInBackground(port: number, token: string): Promise<void> {
+async function resolveNetworkInBackground(host: HostServer, port: number, token: string): Promise<void> {
   const { network } = loadSettings();
   const [mapping, publicIp] = await Promise.all([
     network.useUpnp
@@ -529,7 +540,7 @@ async function resolveNetworkInBackground(port: number, token: string): Promise<
   ]);
 
   // Se o usuário já fechou o servidor nesse meio tempo, não há o que avisar.
-  if (!session || session.role !== 'host') return;
+  if (session?.host !== host) return;
 
   // Se o serviço externo falhar, o roteador ainda sabe o IP de saída.
   const externalIp = publicIp ?? mapping.routerExternalIp ?? null;
@@ -648,7 +659,7 @@ async function joinServer(
   if (result.ok) {
     plan = {
       role: 'guest',
-      label: `${invite.host}:${invite.port}`,
+      label: inviteLabel(invite),
       username: options.username,
       invite: options.invite.trim(),
     };

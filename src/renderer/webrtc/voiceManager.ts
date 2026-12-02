@@ -67,6 +67,7 @@ export class VoiceManager {
 
   private settings: AudioSettings;
   private timer: number | null = null;
+  private speakingVisible = true;
   private speaking: string[] = [];
   private muted = false;
   private deafened = false;
@@ -145,7 +146,6 @@ export class VoiceManager {
       }
 
       this.broadcastStreamMap();
-      this.ensurePolling();
       return true;
     } catch (error) {
       // Sair da sala no meio da montagem fecha o contexto por baixo e faz o
@@ -392,7 +392,6 @@ export class VoiceManager {
 
     this.play(track, stream);
     this.monitor(track, () => this.ownerOfStream(stream, peerId));
-    this.ensurePolling();
   }
 
   private handleTrackEnded(peerId: string, track: MediaStreamTrack): void {
@@ -567,6 +566,7 @@ export class VoiceManager {
     if (monitor) {
       monitor.tap.disconnect();
       this.monitors.delete(track.id);
+      this.updateSpeakingTimer();
     }
   }
 
@@ -592,14 +592,29 @@ export class VoiceManager {
         isLocal: upstream !== undefined,
         data: new Uint8Array(analyser.fftSize),
       });
+      this.updateSpeakingTimer();
     } catch (error) {
       console.warn('[voz] sem indicador de fala para esta faixa', error);
     }
   }
 
-  private ensurePolling(): void {
-    if (this.timer !== null || this.stopped) return;
-    this.timer = window.setInterval(() => this.pollSpeaking(), POLL_MS);
+  setSpeakingVisible(visible: boolean): void {
+    this.speakingVisible = visible;
+    this.updateSpeakingTimer();
+  }
+
+  private updateSpeakingTimer(): void {
+    if (!this.stopped && this.speakingVisible && this.monitors.size > 0) {
+      if (this.timer === null) this.timer = window.setInterval(() => this.pollSpeaking(), POLL_MS);
+      return;
+    }
+
+    if (this.timer !== null) window.clearInterval(this.timer);
+    this.timer = null;
+    if (!this.stopped && this.speaking.length > 0) {
+      this.speaking = [];
+      this.options.onSpeaking(this.speaking);
+    }
   }
 
   private pollSpeaking(): void {

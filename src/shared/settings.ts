@@ -184,8 +184,8 @@ export interface RecentServer {
 }
 
 /**
- * A última sala em que estávamos, salva no disco para oferecer a volta depois
- * de uma queda — inclusive se o app inteiro morreu no meio da conversa.
+ * A última sala em que estávamos, salva no disco para oferecer a volta na
+ * tela inicial depois de sair ou perder a conexão.
  *
  * Guardamos os dois lados: o convidado volta pelo convite; o host reabre o
  * servidor com o *mesmo token*, e assim o código que os outros já têm continua
@@ -205,8 +205,7 @@ export interface LastSession {
   /** Quando a sessão terminou. */
   endedAt: number;
   /**
-   * `true` quando a conexão caiu sozinha (ou o app fechou no meio). Só nesse
-   * caso vale interromper a tela inicial oferecendo voltar.
+   * `true` quando a conexão caiu sozinha ou o app fechou no meio da sessão.
    */
   dropped: boolean;
   /** Motivo da queda, mostrado no convite de voltar. */

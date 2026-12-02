@@ -32,7 +32,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'app', label: 'Aplicativo' },
 ];
 
-export function SettingsScreen({ onClose }: { onClose(): void }) {
+export default function SettingsScreen({ onClose }: { onClose(): void }) {
   const [tab, setTab] = useState<Tab>('audio');
   const settings = useSettings((s) => s.settings);
   const save = useSettings((s) => s.save);

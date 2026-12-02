@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ConnectionInfo } from '../state/store';
+import type { HostConnectionInfo } from '@shared/ipc';
 import { Icon } from './Icons';
 
 /**
@@ -11,7 +11,7 @@ import { Icon } from './Icons';
  * transmissão — ou passando atrás da cadeira — entraria na sala sem ser
  * convidado. Copiar funciona sem revelar nada.
  */
-export function InviteBar({ connection }: { connection: ConnectionInfo }) {
+export function InviteBar({ connection }: { connection: HostConnectionInfo }) {
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
 
@@ -155,7 +155,7 @@ function CodeChip({
   );
 }
 
-function PortStatusLabel({ connection }: { connection: ConnectionInfo }) {
+function PortStatusLabel({ connection }: { connection: HostConnectionInfo }) {
   if (connection.portStatus === 'checking' || connection.portStatus === 'tunneling') {
     return (
       <span className="ml-auto flex items-center gap-1.5 text-xs text-slate-500">

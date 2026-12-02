@@ -1,4 +1,4 @@
-import type { ApprovalMode, LastSession, Settings } from './settings';
+import type { ApprovalMode, Settings } from './settings';
 import {
   ChatMessage,
   IceCandidate,
@@ -38,12 +38,8 @@ export interface CreateServerOptions {
   token?: string;
 }
 
-export interface CreateServerResult {
-  selfId: string;
+export interface HostConnectionInfo {
   port: number;
-  token: string;
-  /** O host também é participante — a sala nunca aparece vazia para ele. */
-  participants: Participant[];
   /** Código curto com IP público, quando descoberto. */
   inviteCode: string | null;
   inviteUrl: string | null;
@@ -53,11 +49,16 @@ export interface CreateServerResult {
   localIp: string;
   /** Como está a abertura da porta no roteador. */
   portStatus: PortStatus;
-  /** O que a sala combinou (malha, cifra, aprovação). */
-  features: RoomFeatures;
   portMappingDetail?: string;
   /** Operadora usa CGNAT: nem port-forward resolve, só rede local ou túnel. */
   behindCarrierNat?: boolean;
+}
+
+export interface CreateServerResult extends HostConnectionInfo {
+  selfId: string;
+  token: string;
+  participants: Participant[];
+  features: RoomFeatures;
 }
 
 export interface JoinServerOptions {
@@ -101,7 +102,6 @@ export const IPC = {
   leave: 'session:leave',
   reconnectNow: 'session:reconnect-now',
   cancelReconnect: 'session:reconnect-cancel',
-  getLastSession: 'session:last',
   forgetLastSession: 'session:last-forget',
   sendChat: 'chat:send',
   sendSignal: 'rtc:signal',
@@ -146,6 +146,9 @@ export const IPC_EVENT = {
  * sala continua de pé: quem estava conversando não perde o histórico nem a
  * lista de quem estava lá, e a volta é silenciosa quando dá certo de primeira.
  */
+export type ReconnectedSession = { state: 'reconnected' } & JoinServerResult &
+  ({ role: 'host'; connection: HostConnectionInfo } | { role: 'guest' });
+
 export type ReconnectStatus =
   | { state: 'idle' }
   | {
@@ -160,15 +163,7 @@ export type ReconnectStatus =
       label: string;
     }
   | { state: 'connecting'; attempt: number; maxAttempts: number; reason: string; label: string }
-  | {
-      state: 'reconnected';
-      role: Exclude<Role, null>;
-      selfId: string;
-      participants: Participant[];
-      screenSharerIds: string[];
-      /** A sala pode ter voltado com outro combinado: malha, cifra, aprovação. */
-      features: RoomFeatures;
-    }
+  | ReconnectedSession
   /** Desistimos (ou o usuário cancelou): agora sim a sessão acabou. */
   | { state: 'failed'; reason: string; label: string };
 
@@ -207,8 +202,6 @@ export interface OnlyApi {
   reconnectNow(): Promise<ActionResult<null>>;
   /** Para de tentar: a pessoa prefere voltar para a tela inicial. */
   cancelReconnect(): Promise<void>;
-  /** A última sala, para oferecer a volta assim que o app abre. */
-  getLastSession(): Promise<LastSession | null>;
   forgetLastSession(): Promise<void>;
   sendChat(payload: ChatPayload): Promise<void>;
   /** Pede a imagem cheia de uma mensagem antiga do histórico. */

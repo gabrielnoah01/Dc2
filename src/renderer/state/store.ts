@@ -1,21 +1,7 @@
 import { create } from 'zustand';
 import type { ChatMessage, Participant } from '@shared/protocol';
 import type { JoinRequest } from '@shared/ipc';
-import type { ConnectionUpdate, PortStatus, ReconnectStatus, Role } from '@shared/ipc';
-
-export interface ConnectionInfo {
-  /** Código curto com IP público (pode faltar se a detecção falhar). */
-  inviteCode: string | null;
-  inviteUrl: string | null;
-  /** Código para quem está na mesma rede Wi-Fi - sempre disponível. */
-  localInviteCode: string;
-  publicIp: string | null;
-  localIp: string | null;
-  port: number;
-  portStatus: PortStatus;
-  portMappingDetail?: string;
-  behindCarrierNat?: boolean;
-}
+import type { ConnectionUpdate, HostConnectionInfo, ReconnectStatus, Role } from '@shared/ipc';
 
 interface SessionState {
   role: Role;
@@ -24,7 +10,7 @@ interface SessionState {
   messages: ChatMessage[];
   /** Quem está compartilhando a tela agora (vazio = ninguém). */
   screenSharerIds: string[];
-  connection: ConnectionInfo | null;
+  connection: HostConnectionInfo | null;
   /** Erro fatal que derrubou a sessão; mostrado na HomeScreen. */
   lastError: string | null;
   busy: boolean;
@@ -37,7 +23,7 @@ interface SessionState {
   joinRequests: JoinRequest[];
   /** Convidado esperando o host abrir a porta (aprovação manual). */
   joinPending: string | null;
-  startHost(info: ConnectionInfo, selfId: string, participants: Participant[]): void;
+  startHost(info: HostConnectionInfo, selfId: string, participants: Participant[]): void;
   startGuest(selfId: string, participants: Participant[], screenSharerIds: string[]): void;
   endSession(reason?: string): void;
   setParticipants(participants: Participant[]): void;
@@ -63,7 +49,7 @@ const EMPTY = {
   participants: [] as Participant[],
   messages: [] as ChatMessage[],
   screenSharerIds: [] as string[],
-  connection: null as ConnectionInfo | null,
+  connection: null as HostConnectionInfo | null,
   reconnect: { state: 'idle' } as ReconnectStatus,
   joinRequests: [] as JoinRequest[],
   joinPending: null as string | null,
@@ -143,6 +129,8 @@ export const useSession = create<SessionState>((set) => ({
           selfId: status.selfId,
           participants: status.participants,
           screenSharerIds: status.screenSharerIds,
+          connection: status.role === 'host' ? status.connection : null,
+          joinPending: null,
           lastError: null,
         };
       }

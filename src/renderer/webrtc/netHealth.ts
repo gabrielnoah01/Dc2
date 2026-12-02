@@ -76,6 +76,7 @@ export class NetHealthProbe {
       if (!byPeer.has(key)) this.previous.delete(key);
     }
 
+    if (peers.length === 0) return EMPTY_HEALTH;
     const downBps = peers.reduce((total, peer) => total + peer.downBps, 0);
     const upBps = peers.reduce((total, peer) => total + peer.upBps, 0);
     return { peers, grade: worstGrade(peers), downBps, upBps };

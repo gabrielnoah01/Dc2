@@ -59,7 +59,7 @@ export function updateSettings(patch: DeepPartial<Settings>): Settings {
 
   cache = next;
   persist(next);
-  applySystemSettings(next);
+  if (next.app.startWithWindows !== current.app.startWithWindows) applySystemSettings(next);
   broadcast(next);
   return next;
 }

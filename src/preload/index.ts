@@ -15,7 +15,6 @@ const api: OnlyApi = {
   leave: () => ipcRenderer.invoke(IPC.leave),
   reconnectNow: () => ipcRenderer.invoke(IPC.reconnectNow),
   cancelReconnect: () => ipcRenderer.invoke(IPC.cancelReconnect),
-  getLastSession: () => ipcRenderer.invoke(IPC.getLastSession),
   forgetLastSession: () => ipcRenderer.invoke(IPC.forgetLastSession),
   sendChat: (payload) => ipcRenderer.invoke(IPC.sendChat, payload),
   requestAttachment: (messageId) => ipcRenderer.invoke(IPC.requestAttachment, messageId),

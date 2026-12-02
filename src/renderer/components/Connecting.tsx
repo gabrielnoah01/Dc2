@@ -23,12 +23,10 @@ export function Connecting({ mode }: { mode: 'create' | 'join' }) {
   useEffect(() => {
     // Avança sozinho: é indicação de progresso, não medição — travar no passo 1
     // enquanto o roteador demora passaria a impressão errada.
-    const timer = window.setInterval(
-      () => setStep((current) => Math.min(current + 1, steps.length - 1)),
-      900,
-    );
-    return () => window.clearInterval(timer);
-  }, [steps.length]);
+    if (step >= steps.length - 1) return;
+    const timer = window.setTimeout(() => setStep(step + 1), 900);
+    return () => window.clearTimeout(timer);
+  }, [step, steps.length]);
 
   return (
     <div className="scrim flex-col gap-8">

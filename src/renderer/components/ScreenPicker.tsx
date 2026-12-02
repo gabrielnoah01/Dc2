@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ScreenSource } from '@shared/ipc';
 import { SHARE_PRESETS, type SharePresetId } from '../webrtc/quality';
 import { useSettings } from '../state/settings';
+import { useWindowActivity } from '../state/windowActivity';
 
 interface Props {
   listSources(): Promise<ScreenSource[]>;
@@ -24,9 +25,12 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
   const [preset, setPreset] = useState<SharePresetId>(defaultPreset);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hidden = useWindowActivity() === 'hidden';
 
   useEffect(() => {
+    if (hidden || starting) return;
     let alive = true;
+    let timer: number | undefined;
 
     async function refresh() {
       try {
@@ -40,16 +44,17 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
         );
       } catch {
         if (alive) setError('não foi possível listar as telas');
+      } finally {
+        if (alive) timer = window.setTimeout(() => void refresh(), 3000);
       }
     }
 
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 3000);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [listSources]);
+  }, [hidden, listSources, starting]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

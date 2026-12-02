@@ -1,5 +1,5 @@
 import { ICE_SERVERS } from '@shared/constants';
-import { buildIceServers, type Settings } from '@shared/settings';
+import { buildIceServers, DEFAULT_SETTINGS, type Settings } from '@shared/settings';
 import type { RoomFeatures } from '@shared/protocol';
 
 /**
@@ -11,7 +11,7 @@ import type { RoomFeatures } from '@shared/protocol';
 export const runtime = {
   iceServers: ICE_SERVERS as RTCIceServer[],
   /** Teto de banda por tela, já em bits por segundo. */
-  screenBitrate: 6_000_000,
+  screenBitrate: DEFAULT_SETTINGS.screen.maxBitrateMbps * 1_000_000,
   showCursor: true,
   /**
    * Malha: cada convidado abre conexão com todo mundo em vez de só com o host.
@@ -48,16 +48,23 @@ export function onRuntimeChange(listener: RuntimeListener): () => void {
 }
 
 export function applyRuntimeSettings(settings: Settings): void {
+  const screenBitrate = Math.round(settings.screen.maxBitrateMbps * 1_000_000);
+  const shareChanged =
+    runtime.screenBitrate !== screenBitrate ||
+    runtime.throttleShareWhenHidden !== settings.screen.throttleWhenHidden;
+
   // Sem STUN, só candidatos locais: funciona na LAN e não contata ninguém.
   // Os servidores da pessoa entram junto (ou sozinhos, se o STUN público estiver
   // desligado) — é o que permite trocar a infraestrutura inteira por uma própria.
   runtime.iceServers = buildIceServers(settings.network, ICE_SERVERS);
   runtime.forceRelay = settings.network.forceRelay;
-  runtime.screenBitrate = Math.round(settings.screen.maxBitrateMbps * 1_000_000);
+  runtime.screenBitrate = screenBitrate;
   runtime.showCursor = settings.screen.showCursor;
   runtime.throttleShareWhenHidden = settings.screen.throttleWhenHidden;
 
-  for (const listener of listeners) listener();
+  if (shareChanged) {
+    for (const listener of listeners) listener();
+  }
 }
 
 /**

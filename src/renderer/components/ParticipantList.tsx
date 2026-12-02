@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { Participant } from '@shared/protocol';
 import { useSettings } from '../state/settings';
 import { Icon } from './Icons';
@@ -10,11 +10,11 @@ interface Props {
   screenSharerIds: string[];
 }
 
-export function ParticipantList({ participants, selfId, speakingIds, screenSharerIds }: Props) {
+export const ParticipantList = memo(function ParticipantList({ participants, selfId, speakingIds, screenSharerIds }: Props) {
   const speaking = new Set(speakingIds);
   const sharing = new Set(screenSharerIds);
   const [openFor, setOpenFor] = useState<string | null>(null);
-  const settings = useSettings((s) => s.settings);
+  const peers = useSettings((s) => s.settings.peers);
   const setSettingsOpen = useSettings((s) => s.setOpen);
 
   return (
@@ -36,7 +36,7 @@ export function ParticipantList({ participants, selfId, speakingIds, screenShare
       <ul className="flex-1 overflow-y-auto px-2 pb-2">
         {participants.map((participant) => {
           const isSelf = participant.id === selfId;
-          const peer = settings.peers[participant.username];
+          const peer = peers[participant.username];
           const isMuted = !isSelf && peer?.muted === true;
           const isSpeaking = speaking.has(participant.id) && !isMuted;
 
@@ -88,7 +88,7 @@ export function ParticipantList({ participants, selfId, speakingIds, screenShare
       </ul>
     </aside>
   );
-}
+});
 
 /**
  * Ajustes locais de uma pessoa. Vale reforçar na própria interface que isso é

@@ -8,6 +8,11 @@ import { ScreenShareView, type ScreenTile } from '../components/ScreenShareView'
 import { InviteBar } from '../components/InviteBar';
 import { JoinRequests } from '../components/JoinRequests';
 import { useSettings } from '../state/settings';
+import type { ChatPayload } from '@shared/ipc';
+
+function sendChat(payload: ChatPayload): void {
+  void window.only.sendChat(payload);
+}
 
 export function ServerScreen() {
   const role = useSession((s) => s.role);
@@ -105,7 +110,7 @@ export function ServerScreen() {
             messages={messages}
             selfId={selfId}
             compact={sharing}
-            onSend={(payload) => void window.only.sendChat(payload)}
+            onSend={sendChat}
           />
         </main>
       </div>

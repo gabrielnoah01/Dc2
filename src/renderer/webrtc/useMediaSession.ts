@@ -8,6 +8,7 @@ import type { SharePresetId } from './quality';
 import { EMPTY_HEALTH, NetHealthProbe, SAMPLE_INTERVAL_MS, type NetHealth } from './netHealth';
 import { useSettings } from '../state/settings';
 import { useWindowActivity } from '../state/windowActivity';
+import { useShallow } from 'zustand/react/shallow';
 
 interface SessionInfo {
   role: Role;
@@ -43,7 +44,9 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
   const screenRef = useRef<ScreenShareManager | null>(null);
 
   const settings = useSettings((s) => s.settings);
+  const audio = useSettings(useShallow((s) => s.settings.audio));
   const activity = useWindowActivity();
+  const hidden = activity === 'hidden';
   const [micReady, setMicReady] = useState(false);
   const [muted, setMuted] = useState(false);
   const [deafened, setDeafened] = useState(false);
@@ -109,6 +112,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     screenRef.current = screen;
 
     void voice.startMicrophone().then((ok) => {
+      if (voiceRef.current !== voice) return;
       setMicReady(ok);
       setMuted(voice.isMuted);
     });
@@ -147,10 +151,14 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     screenRef.current?.setActivity(activity);
   }, [activity, selfId]);
 
+  useEffect(() => {
+    voiceRef.current?.setSpeakingVisible(!hidden);
+  }, [hidden, hostId, selfId]);
+
   // Preferências mudaram: dispositivo, ganho, volumes, modo de voz.
   useEffect(() => {
-    void voiceRef.current?.applySettings(settings.audio);
-  }, [settings.audio]);
+    void voiceRef.current?.applySettings(audio);
+  }, [audio]);
 
   // Volume/silenciamento individuais.
   useEffect(() => {
@@ -210,34 +218,32 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     if (ok) await window.only.setScreenShare(true);
   }, []);
 
-  const hidden = activity === 'hidden';
-
   // Medição de rede: uma amostra a cada poucos segundos, só enquanto a sessão
   // existe. `getStats()` é barato, mas não de graça — daí o intervalo largo.
   useEffect(() => {
+    if (hidden) return;
     const probe = new NetHealthProbe();
     let cancelled = false;
+    let timer: number;
 
     async function tick(): Promise<void> {
-      const voice = voiceRef.current;
-      const screen = screenRef.current;
-      if (!voice && !screen) return;
-      const next = await probe.sample([
-        ...(voice?.activeLinks() ?? []),
-        ...(screen?.activeLinks() ?? []),
-      ]);
-      if (!cancelled) setHealth(next);
+      try {
+        const links = [
+          ...(voiceRef.current?.activeLinks() ?? []),
+          ...(screenRef.current?.activeLinks() ?? []),
+        ];
+        const next = await probe.sample(links);
+        if (!cancelled) setHealth(next);
+      } finally {
+        if (!cancelled) timer = window.setTimeout(() => void tick(), SAMPLE_INTERVAL_MS);
+      }
     }
 
-    // Minimizado ninguém lê o indicador de rede, e `getStats()` percorre todas
-    // as conexões a cada amostra. Voltar a medir custa uma amostra de atraso.
-    const timer = hidden
-      ? null
-      : window.setInterval(() => void tick(), SAMPLE_INTERVAL_MS);
+    timer = window.setTimeout(() => void tick(), SAMPLE_INTERVAL_MS);
 
     return () => {
       cancelled = true;
-      if (timer !== null) window.clearInterval(timer);
+      window.clearTimeout(timer);
       setHealth(EMPTY_HEALTH);
     };
     // Só `hidden` entra nas dependências, e não `activity` inteiro: trocar de

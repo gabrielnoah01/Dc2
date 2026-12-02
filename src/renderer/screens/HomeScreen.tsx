@@ -3,7 +3,7 @@ import { useSession } from '../state/store';
 import { APP_NAME, DEFAULT_PORT, MAX_USERNAME_LENGTH } from '@shared/constants';
 import { useSettings } from '../state/settings';
 import type { ConversationSummary } from '@shared/ipc';
-import { parseInvite } from '@shared/inviteLink';
+import { inviteLabel, parseInvite } from '@shared/inviteLink';
 import { Logo } from '../components/Logo';
 import { Dropdown } from '../components/Dropdown';
 import { Icon } from '../components/Icons';
@@ -11,7 +11,7 @@ import { Connecting } from '../components/Connecting';
 import { ResumeCard } from '../components/ResumeCard';
 import { applyRoomFeatures } from '../webrtc/runtime';
 
-export function HomeScreen() {
+export function HomeScreen({ prepareRoom }: { prepareRoom(): Promise<void> }) {
   const startHost = useSession((s) => s.startHost);
   const startGuest = useSession((s) => s.startGuest);
   const setError = useSession((s) => s.setError);
@@ -20,10 +20,12 @@ export function HomeScreen() {
   const lastError = useSession((s) => s.lastError);
 
   const settings = useSettings((s) => s.settings);
+  const settingsLoaded = useSettings((s) => s.loaded);
   const setSettingsOpen = useSettings((s) => s.setOpen);
   const saveSettings = useSettings((s) => s.save);
 
   const [mode, setMode] = useState<'create' | 'join'>('create');
+  const [connectingMode, setConnectingMode] = useState<'create' | 'join'>('create');
   const [name, setName] = useState(settings.app.username);
   const [port, setPort] = useState(String(settings.network.defaultPort || DEFAULT_PORT));
   const [invite, setInvite] = useState('');
@@ -32,8 +34,13 @@ export function HomeScreen() {
   const [conversationId, setConversationId] = useState('');
 
   useEffect(() => {
-    void window.only.listConversations().then(setConversations).catch(() => undefined);
-  }, []);
+    if (!settingsLoaded) return;
+    let active = true;
+    void window.only.listConversations().then((list) => {
+      if (active) setConversations(list);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [settingsLoaded]);
 
   // As preferências chegam do main um instante depois da primeira renderização.
   useEffect(() => {
@@ -54,43 +61,64 @@ export function HomeScreen() {
 
     const entry = {
       invite: code,
-      label: `${parsed.host}:${parsed.port}`,
+      label: inviteLabel(parsed),
       lastJoinedAt: Date.now(),
     };
     const others = settings.app.recentServers.filter((item) => item.invite !== code);
     void saveSettings({ app: { recentServers: [entry, ...others].slice(0, 4) } });
   }
 
-  async function createServer() {
-    setBusy(true);
-    setError(null);
-    const result = await window.only.createServer({
-      username: name.trim(),
-      port: Number(port) || DEFAULT_PORT,
-      ...(conversationId ? { conversationId } : {}),
-    });
-    setBusy(false);
-    if (!result.ok) return setError(result.error);
+  function createServer() {
+    return connect('create', async () => {
+      const result = await window.only.createServer({
+        username: name.trim(),
+        port: Number(port) || DEFAULT_PORT,
+        ...(conversationId ? { conversationId } : {}),
+      });
+      if (!result.ok) return setError(result.error);
 
-    rememberName(name.trim());
-    const { selfId, participants, features, ...connection } = result.data;
-    applyRoomFeatures(features);
-    startHost(connection, selfId, participants);
+      rememberName(name.trim());
+      const { selfId, participants, features, token: _token, ...connection } = result.data;
+      applyRoomFeatures(features);
+      startHost(connection, selfId, participants);
+    });
   }
 
-  async function joinServer(code = invite) {
+  function joinServer(code = invite) {
+    return connect('join', async () => {
+      const result = await window.only.joinServer({ invite: code.trim(), username: name.trim() });
+      if (!result.ok) return setError(result.error);
+
+      rememberName(name.trim());
+      rememberServer(code.trim());
+
+      const { selfId, participants, screenSharerIds, features } = result.data;
+      applyRoomFeatures(features);
+      startGuest(selfId, participants, screenSharerIds);
+    });
+  }
+
+  function reconnect(role: 'host' | 'guest') {
+    return connect(role === 'host' ? 'create' : 'join', async () => {
+      const result = await window.only.reconnectNow();
+      if (!result.ok) setError(result.error);
+    });
+  }
+
+  async function connect(mode: 'create' | 'join', perform: () => Promise<void>) {
+    if (useSession.getState().busy) return;
+    setConnectingMode(mode);
     setBusy(true);
     setError(null);
-    const result = await window.only.joinServer({ invite: code.trim(), username: name.trim() });
-    setBusy(false);
-    if (!result.ok) return setError(result.error);
-
-    rememberName(name.trim());
-    rememberServer(code.trim());
-
-    const { selfId, participants, screenSharerIds, features } = result.data;
-    applyRoomFeatures(features);
-    startGuest(selfId, participants, screenSharerIds);
+    try {
+      await prepareRoom();
+      await perform();
+    } catch {
+      setError('não foi possível abrir a sala');
+    } finally {
+      useSession.getState().setJoinPending(null);
+      setBusy(false);
+    }
   }
 
   const named = name.trim().length > 0;
@@ -99,9 +127,9 @@ export function HomeScreen() {
   const recent = settings.app.recentServers;
 
   return (
-    <div className="relative flex h-full flex-col items-center justify-center overflow-hidden p-8">
+    <div className="relative flex h-full flex-col items-center overflow-y-auto p-8 [justify-content:safe_center] [&>*]:shrink-0">
       <Backdrop />
-      {busy && <Connecting mode={mode} />}
+      {busy && <Connecting mode={connectingMode} />}
 
       <button
         className="btn-ghost absolute right-6 top-6 gap-2 px-3 py-1.5 text-xs"
@@ -130,7 +158,7 @@ export function HomeScreen() {
         </p>
       )}
 
-      <ResumeCard />
+      <ResumeCard busy={busy} onReconnect={reconnect} />
 
       <div className="z-10 mt-8 w-full max-w-md animate-fade-up [animation-delay:80ms]">
         {/* O nome vale para os dois caminhos, então fica fora das abas. */}
