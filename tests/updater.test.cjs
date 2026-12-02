@@ -5,7 +5,7 @@ const { test } = require('node:test');
 
 const updaterPath = require.resolve('../dist/main/updater.js');
 
-function setup(t, { portable = false } = {}) {
+function setup(t, { portable = false, store = false } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 0 });
   const app = Object.assign(new EventEmitter(), { isPackaged: true });
   const powerMonitor = new EventEmitter();
@@ -44,16 +44,20 @@ function setup(t, { portable = false } = {}) {
     return previousLoad.apply(this, [id, parent, ...args]);
   };
   const savedPortable = process.env.PORTABLE_EXECUTABLE_FILE;
+  const savedStore = Object.getOwnPropertyDescriptor(process, 'windowsStore');
   let updater;
   try {
     if (portable) process.env.PORTABLE_EXECUTABLE_FILE = 'Only-portable.exe';
     else delete process.env.PORTABLE_EXECUTABLE_FILE;
+    Object.defineProperty(process, 'windowsStore', { value: store, configurable: true });
     updater = require(updaterPath);
     updater.registerUpdater();
   } finally {
     Module._load = previousLoad;
     if (savedPortable === undefined) delete process.env.PORTABLE_EXECUTABLE_FILE;
     else process.env.PORTABLE_EXECUTABLE_FILE = savedPortable;
+    if (savedStore) Object.defineProperty(process, 'windowsStore', savedStore);
+    else delete process.windowsStore;
     delete require.cache[updaterPath];
   }
   t.after(() => updater.stopUpdateChecks());
@@ -94,6 +98,20 @@ test('consulta na abertura, com a janela aberta ou na bandeja, e evita consultas
   t.mock.timers.tick(30 * 60 * 1000);
   powerMonitor.emit('resume');
   assert.equal(requests(), 4);
+});
+
+test('delega as atualizações à Microsoft Store quando o Only está instalado pela loja', async (t) => {
+  const { app, powerMonitor, updater, autoUpdater, opened, requests } = setup(t, { store: true });
+  updater.startUpdateChecks();
+  updater.checkForUpdatesInBackground();
+  t.mock.timers.tick(15 * 60 * 1000);
+  app.emit('browser-window-focus');
+  powerMonitor.emit('resume');
+  assert.deepEqual(await updater.checkForUpdates(), { state: 'store' });
+  await updater.installUpdate();
+  assert.deepEqual(opened, []);
+  assert.equal(requests(), 0);
+  assert.equal(autoUpdater.listenerCount('update-available'), 0);
 });
 
 test('bloqueia a checagem durante o download e trata falhas para tentar novamente', async (t) => {

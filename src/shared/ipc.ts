@@ -176,6 +176,7 @@ export type ReconnectStatus =
 
 /** Estado da atualização, mostrado numa faixa no topo do app. */
 export type UpdateStatus =
+  | { state: 'store'; version?: string }
   | { state: 'idle'; version?: string }
   | { state: 'checking'; version?: string }
   | { state: 'available'; version: string }

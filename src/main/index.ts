@@ -97,7 +97,7 @@ app.whenReady().then(() => {
     pendingInvite = null;
     return invite;
   });
-  if (app.isPackaged && process.platform === 'win32' && !process.env.PORTABLE_EXECUTABLE_FILE) {
+  if (app.isPackaged && process.platform === 'win32' && !process.windowsStore && !process.env.PORTABLE_EXECUTABLE_FILE) {
     step('links de convite', () => app.setAsDefaultProtocolClient(APP_PROTOCOL));
   }
   step('captura de tela', () => registerDisplayMediaHandler());

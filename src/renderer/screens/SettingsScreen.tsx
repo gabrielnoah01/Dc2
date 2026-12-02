@@ -23,6 +23,7 @@ const NOISE_LEVEL_HINTS: Record<NoiseSuppressionLevel, string> = {
 
 function describeUpdate(status: UpdateStatus): string {
   switch (status.state) {
+    case 'store': return 'A Microsoft Store instala as atualizações do Only.';
     case 'idle': return 'Você já está na versão mais recente.';
     case 'checking': return 'Procurando uma nova versão.';
     case 'downloading': return `Baixando a versão ${status.version ?? ''} (${status.percent}%).`;
@@ -673,25 +674,31 @@ export default function SettingsScreen({ update, onClose }: { update: UpdateStat
         </Section>
 
         <Section title="Atualizações">
-          <Row label="Verificar automaticamente" hint="Ao abrir e a cada 15 minutos, inclusive na bandeja.">
-            <Toggle
-              ariaLabel="Verificar atualizações automaticamente"
-              value={app.checkUpdates}
-              onChange={(checkUpdates) => void save({ app: { checkUpdates } })}
-            />
-          </Row>
-          <Row label="Versão do Only">
-            <button className="btn-ghost px-3 py-1.5 text-xs" disabled={updateBusy} onClick={runUpdateAction}>
-              {update.state === 'ready' ? 'Reiniciar e atualizar'
-                : update.state === 'available' ? 'Baixar versão'
-                  : update.state === 'checking' ? 'Verificando…'
-                    : update.state === 'downloading' ? 'Baixando…' : 'Verificar agora'}
-            </button>
-          </Row>
-          {(checkedUpdates || updateReady) && (
-            <p role="status" className="break-words text-xs text-slate-400">
-              {updateActionFailed ? 'Não foi possível abrir a atualização.' : describeUpdate(update)}
-            </p>
+          {update.state === 'store' ? (
+            <p className="text-sm text-slate-300">{describeUpdate(update)}</p>
+          ) : (
+            <>
+              <Row label="Verificar automaticamente" hint="Ao abrir e a cada 15 minutos, inclusive na bandeja.">
+                <Toggle
+                  ariaLabel="Verificar atualizações automaticamente"
+                  value={app.checkUpdates}
+                  onChange={(checkUpdates) => void save({ app: { checkUpdates } })}
+                />
+              </Row>
+              <Row label="Versão do Only">
+                <button className="btn-ghost px-3 py-1.5 text-xs" disabled={updateBusy} onClick={runUpdateAction}>
+                  {update.state === 'ready' ? 'Reiniciar e atualizar'
+                    : update.state === 'available' ? 'Baixar versão'
+                      : update.state === 'checking' ? 'Verificando…'
+                        : update.state === 'downloading' ? 'Baixando…' : 'Verificar agora'}
+                </button>
+              </Row>
+              {(checkedUpdates || updateReady) && (
+                <p role="status" className="break-words text-xs text-slate-400">
+                  {updateActionFailed ? 'Não foi possível abrir a atualização.' : describeUpdate(update)}
+                </p>
+              )}
+            </>
           )}
         </Section>
 

@@ -8,8 +8,9 @@ const RELEASES_URL = 'https://github.com/gabrielnoah01/Dc2/releases/latest';
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const MIN_CHECK_GAP_MS = 5 * 60 * 1000;
 const STARTUP_DELAY_MS = 4_000;
+const managedByStore = process.windowsStore;
 
-let current: UpdateStatus = { state: 'idle' };
+let current: UpdateStatus = managedByStore ? { state: 'store' } : { state: 'idle' };
 let lastCheckedAt = -Infinity;
 let checking = false;
 let installing = false;
@@ -33,6 +34,7 @@ export function getUpdateStatus(): UpdateStatus {
 }
 
 export function registerUpdater(): void {
+  if (managedByStore) return;
   const portable = !!process.env.PORTABLE_EXECUTABLE_FILE;
   autoUpdater.autoDownload = !portable;
   autoUpdater.autoInstallOnAppQuit = !portable;
@@ -71,13 +73,13 @@ function reportError(error: unknown): void {
 }
 
 export function checkForUpdatesInBackground(): void {
-  if (!app.isPackaged || !loadSettings().app.checkUpdates) return;
+  if (managedByStore || !app.isPackaged || !loadSettings().app.checkUpdates) return;
   if (Date.now() - lastCheckedAt < MIN_CHECK_GAP_MS) return;
   void checkForUpdates();
 }
 
 export function startUpdateChecks(): void {
-  if (stopSchedule || !app.isPackaged) return;
+  if (managedByStore || stopSchedule || !app.isPackaged) return;
 
   const startup = setTimeout(checkForUpdatesInBackground, STARTUP_DELAY_MS);
   const interval = setInterval(checkForUpdatesInBackground, CHECK_INTERVAL_MS);
@@ -100,7 +102,7 @@ export function stopUpdateChecks(): void {
 }
 
 export async function checkForUpdates(): Promise<UpdateStatus> {
-  if (checking || current.state === 'downloading' || current.state === 'ready') return current;
+  if (managedByStore || checking || current.state === 'downloading' || current.state === 'ready') return current;
   if (!app.isPackaged) {
     publish({ state: 'unavailable', detail: 'O atualizador está disponível na versão empacotada.' });
     return current;

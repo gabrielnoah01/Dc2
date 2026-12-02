@@ -123,20 +123,21 @@ function chunk(type, data) {
   return Buffer.concat([length, body, crc]);
 }
 
-function encodePng(pixels, size) {
+function encodePng(pixels, width, height = width) {
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; // bit depth
   ihdr[9] = 6; // RGBA
   // 10..12 = compressão/filtro/entrelaçamento padrão (0)
 
   // Cada linha leva um byte de filtro na frente (0 = nenhum).
-  const raw = Buffer.alloc(size * (size * 4 + 1));
-  for (let y = 0; y < size; y += 1) {
-    const target = y * (size * 4 + 1);
+  const rowBytes = width * 4;
+  const raw = Buffer.alloc(height * (rowBytes + 1));
+  for (let y = 0; y < height; y += 1) {
+    const target = y * (rowBytes + 1);
     raw[target] = 0;
-    pixels.copy(raw, target + 1, y * size * 4, (y + 1) * size * 4);
+    pixels.copy(raw, target + 1, y * rowBytes, (y + 1) * rowBytes);
   }
 
   return Buffer.concat([
@@ -187,3 +188,20 @@ writeFileSync(join(OUT_DIR, 'icon.png'), entries[0].png);
 
 console.log(`icon.ico  ${(ico.length / 1024).toFixed(1)} KB  (${SIZES.join(', ')})`);
 console.log(`icon.png  ${(entries[0].png.length / 1024).toFixed(1)} KB  (256x256)`);
+
+if (process.argv.includes('--store')) {
+  const appxDir = join(OUT_DIR, 'appx');
+  mkdirSync(appxDir, { recursive: true });
+  for (const [name, size] of [['StoreLogo', 50], ['Square44x44Logo', 44], ['Square150x150Logo', 150]]) {
+    writeFileSync(join(appxDir, `${name}.png`), encodePng(render(size), size));
+  }
+  const tileWidth = 310;
+  const tileHeight = 150;
+  const logo = render(tileHeight);
+  const wideTile = Buffer.alloc(tileWidth * tileHeight * 4);
+  const offset = (tileWidth - tileHeight) / 2;
+  for (let y = 0; y < tileHeight; y += 1) {
+    logo.copy(wideTile, (y * tileWidth + offset) * 4, y * tileHeight * 4, (y + 1) * tileHeight * 4);
+  }
+  writeFileSync(join(appxDir, 'Wide310x150Logo.png'), encodePng(wideTile, tileWidth, tileHeight));
+}

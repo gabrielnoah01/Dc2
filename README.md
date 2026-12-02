@@ -107,6 +107,26 @@ pode instalar direto pelo arquivo da release. Mantenha o mesmo nome de editor
 nas próximas releases. Quem teve uma versão antiga bloqueada pode baixar o novo
 instalador assinado assim que a release for publicada.
 
+### Empacotar para a Microsoft Store
+
+O build da Microsoft Store usa o pacote AppX. A Store assina o pacote após a
+certificação e gerencia as atualizações nas instalações feitas por ela.
+
+Reserve o produto no [Partner Center](https://partner.microsoft.com/dashboard)
+e copie os valores de **Identidade do produto** para o PowerShell.
+
+```powershell
+$env:ONLY_STORE_IDENTITY_NAME = '<Package/Identity/Name>'
+$env:ONLY_STORE_PUBLISHER = '<Package/Identity/Publisher>'
+$env:ONLY_STORE_PUBLISHER_DISPLAY_NAME = '<Package/Properties/PublisherDisplayName>'
+$env:ONLY_STORE_DISPLAY_NAME = '<nome reservado na loja>'
+npm run dist:store
+```
+
+O pacote fica em `release/store/`. A submissão inclui o pacote, a ficha do app,
+a política de privacidade e a classificação etária. Antes de enviar, revise os
+requisitos de conteúdo de usuários na [política da Microsoft Store](https://learn.microsoft.com/windows/apps/publish/store-policies#1112-user-generated-content).
+
 ## Link de convite
 
 Formato curto (o que aparece na UI para copiar):
