@@ -58,7 +58,7 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
 
   return (
     <section
-      className={`relative flex min-h-0 flex-col ${compact ? 'h-56' : 'flex-1'}`}
+      className={`relative flex min-h-0 flex-col ${compact ? 'h-[min(38vh,15rem)] shrink-0 border-t border-ink-700' : 'flex-1'}`}
       onDragOver={(event) => {
         event.preventDefault();
         setDragging(true);
@@ -71,16 +71,22 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
       }}
     >
       {dragging && (
-        <div className="pointer-events-none absolute inset-2 z-10 flex animate-fade-in items-center justify-center rounded-xl border-2 border-dashed border-accent bg-ink-950/85 text-sm text-accent backdrop-blur-sm">
+        <div className="pointer-events-none absolute inset-2 z-10 flex animate-fade-in items-center justify-center rounded-xl border-2 border-dashed border-accent bg-ink-950/90 text-sm text-accent">
           Solte a imagem para anexar
         </div>
       )}
 
-      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+      <h2 className="flex shrink-0 items-center gap-2.5 border-b border-ink-700 px-4 py-3 text-sm font-semibold text-slate-100 lg:px-5">
+        <Icon.chat size={17} className="text-accent" />
+        Chat da sala
+      </h2>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-4">
         {messages.length === 0 && (
-          <p className="pt-6 text-center text-sm text-slate-500">
-            Nada por aqui ainda. Escreva, cole (Ctrl+V) ou arraste uma imagem.
-          </p>
+          <div className="flex h-full min-h-fit flex-col items-center justify-center gap-2 px-3 text-center">
+            {!compact && <span className="surface-icon mb-1 h-12 w-12"><Icon.chat size={22} /></span>}
+            <p className="text-sm font-medium text-slate-100">Nenhuma mensagem ainda</p>
+            {!compact && <p className="text-sm text-slate-400">Envie uma mensagem ou arraste uma imagem para cá.</p>}
+          </div>
         )}
         {messages.map((message) => (
           <MessageRow
@@ -114,7 +120,7 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
         </div>
       )}
 
-      <div className="flex gap-2 border-t border-ink-600 p-3">
+      <div className="flex shrink-0 gap-2 border-t border-ink-700 bg-ink-800 px-3 py-3 lg:px-4">
         <input
           ref={fileRef}
           type="file"
@@ -126,7 +132,7 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
           }}
         />
         <button
-          className="btn-ghost px-3"
+          className="btn-ghost shrink-0 px-3"
           onClick={() => fileRef.current?.click()}
           disabled={busy}
           title="Anexar imagem"
@@ -134,7 +140,8 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
           {busy ? <span className="animate-pulse">···</span> : <Icon.paperclip size={16} />}
         </button>
         <input
-          className="field flex-1"
+          className="field min-w-0 flex-1"
+          aria-label="Mensagem"
           value={draft}
           maxLength={MAX_CHAT_LENGTH}
           placeholder="Escreva uma mensagem"
@@ -157,7 +164,7 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
           }}
         />
         <button
-          className="btn-primary"
+          className="btn-primary shrink-0"
           onClick={send}
           disabled={busy || (draft.trim().length === 0 && !pending)}
         >
@@ -168,7 +175,7 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
 
       {lightbox && (
         <div
-          className="fixed inset-0 z-40 flex animate-fade-in items-center justify-center bg-ink-950/90 p-6 backdrop-blur-sm"
+          className="fixed inset-0 z-40 flex animate-fade-in items-center justify-center bg-ink-950/95 p-6"
           onClick={() => setLightbox(null)}
         >
           <img
@@ -191,19 +198,24 @@ const MessageRow = memo(function MessageRow({ message, isOwn, onOpen }: {
 }) {
   const sentAt = new Date(message.ts);
   return (
-    <div className="animate-fade-up text-sm leading-relaxed">
-      <span className={`font-medium ${isOwn ? 'text-accent' : 'text-slate-200'}`}>
-        {message.username}
+    <div className="flex items-start gap-3 rounded-lg px-2 py-2 text-sm leading-relaxed hover:bg-ink-800">
+      <span aria-hidden="true" className="surface-icon h-8 w-8 rounded-lg font-semibold">
+        {message.username.slice(0, 1).toUpperCase()}
       </span>
-      <span className="ml-2 text-[11px] text-slate-600">
-        {Number.isNaN(sentAt.getTime()) ? '' : messageTime.format(sentAt)}
-      </span>
-      {message.text && (
-        <p className="whitespace-pre-wrap break-words text-slate-300">{message.text}</p>
-      )}
-      {message.attachment && (
-        <AttachmentView messageId={message.id} attachment={message.attachment} onOpen={onOpen} />
-      )}
+      <div className="min-w-0">
+        <div className="flex items-baseline gap-2">
+          <span className={`truncate font-semibold ${isOwn ? 'text-accent' : 'text-slate-100'}`}>{message.username}</span>
+          <span className="shrink-0 text-xs tabular-nums text-slate-400">
+            {Number.isNaN(sentAt.getTime()) ? '' : messageTime.format(sentAt)}
+          </span>
+        </div>
+        {message.text && (
+          <p className="whitespace-pre-wrap break-words text-slate-300">{message.text}</p>
+        )}
+        {message.attachment && (
+          <AttachmentView messageId={message.id} attachment={message.attachment} onOpen={onOpen} />
+        )}
+      </div>
     </div>
   );
 });

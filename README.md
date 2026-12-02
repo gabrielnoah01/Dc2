@@ -1,8 +1,8 @@
 # Only
 
-Chat de texto, voz e compartilhamento de tela **sem servidor central**. Uma pessoa abre o
-servidor no próprio PC (o "host"), copia o link e quem quiser conversar cola o link e se
-conecta direto naquela máquina — uma rede privada entre amigos.
+Chat de texto, voz e compartilhamento de tela entre amigos. Uma pessoa abre o servidor
+no próprio PC e compartilha um convite. Na criação, ela pode escolher a conexão direta
+ou marcar **Usar rooms.fsociety.city** para gerar um convite pelo domínio.
 
 ## Como funciona
 
@@ -12,9 +12,12 @@ conecta direto naquela máquina — uma rede privada entre amigos.
   **sinalização WebRTC** (SDP/ICE) repassada pelo host.
 - Voz e tela rodam em `RTCPeerConnection` host↔convidado. O host recebe o áudio de cada um e
   **repassa** (forwarding) as tracks para os demais na conexão já existente. Sem mixagem.
-- Não há servidor de sinalização permanente: quando o host fecha o app, o "servidor" some.
+- O anfitrião mantém a sala aberta enquanto o app está em execução. Na conexão direta,
+  o sinalizador é o próprio computador dele.
 
 ## Rodar em desenvolvimento
+
+Use Node.js 22.12 ou mais recente.
 
 ```bash
 npm install
@@ -55,9 +58,9 @@ Para testar o empacotamento sem gerar instalador (gera a pasta descompactada):
 npm run dist:dir
 ```
 
-> O `.exe` não é assinado, então o Windows SmartScreen mostra "Editor desconhecido" na
-> primeira execução — clique em "Mais informações" → "Executar assim mesmo". Avise seus
-> amigos disso.
+> O Controle Inteligente de Aplicativos do Windows pode bloquear o instalador e o
+> portátil quando a versão estiver sem assinatura. Para rodar o projeto a partir
+> do código neste caso, use `npm ci` e depois `npm start` na pasta do Only.
 
 ## Link de convite
 
@@ -86,6 +89,22 @@ com rate limit de 5 tentativas por IP por minuto.
   qualquer configuração de roteador.
 - Se a operadora do host usar **CGNAT**, port-forward e UPnP não resolvem — nesse caso só
   LAN ou um túnel externo.
+
+### Convites pelo domínio
+
+Com **Usar rooms.fsociety.city** marcado, o app abre uma conexão de saída para um Worker
+da Cloudflare. O serviço encaminha chat e sinalização aos participantes daquela sala.
+Voz e tela continuam em WebRTC. Cada anfitrião mantém seu app aberto e pode continuar
+usando o convite de rede local. A opção vem desmarcada para manter o fluxo atual.
+
+O convite HTTPS abre uma página com o botão **Abrir no Only**. O app instalado
+registra `only://` na primeira execução. Na versão portátil, é possível colar o convite
+na aba **Entrar**. Ao reabrir a última sala pelo cartão, o anfitrião mantém a
+conversa e recebe um convite novo. Esse comportamento vale também para a rede
+local. O link ainda funciona quando alguém perde a conexão por um instante e a
+sala segue aberta.
+
+O Worker roda sem VPS. A configuração e os testes estão no [guia do serviço](relay/README.md).
 
 ## Estrutura
 

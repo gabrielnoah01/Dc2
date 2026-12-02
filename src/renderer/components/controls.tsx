@@ -5,41 +5,48 @@ import { Dropdown } from './Dropdown';
 
 export function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
-    <section className="flex animate-fade-up flex-col gap-3 border-b border-ink-700/70 pb-6">
-      <div>
-        <h3 className="text-sm font-medium text-slate-200">{title}</h3>
-        {hint && <p className="mt-0.5 text-xs text-slate-500">{hint}</p>}
+    <section className="rounded-2xl border border-ink-700 bg-ink-900">
+      <header className="rounded-t-2xl border-b border-ink-700 bg-ink-800 px-4 py-3">
+        <h3 className="text-sm font-semibold text-slate-100">{title}</h3>
+        {hint && <p className="mt-1 text-xs leading-relaxed text-slate-400">{hint}</p>}
+      </header>
+      <div className="flex flex-col gap-3 p-4">
+        {children}
       </div>
-      {children}
     </section>
   );
 }
 
 export function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-4">
+    <div className="settings-row flex items-center gap-4">
       <div className="min-w-0 flex-1">
-        <p className="text-sm text-slate-300">{label}</p>
-        {hint && <p className="text-xs text-slate-500">{hint}</p>}
+        <p className="text-sm font-medium text-slate-200">{label}</p>
+        {hint && <p className="mt-0.5 text-xs leading-relaxed text-slate-400">{hint}</p>}
       </div>
       <div className="shrink-0">{children}</div>
     </div>
   );
 }
 
-export function Toggle({ value, onChange }: { value: boolean; onChange(next: boolean): void }) {
+export function Toggle({ value, onChange, ariaLabel }: {
+  value: boolean;
+  onChange(next: boolean): void;
+  ariaLabel?: string;
+}) {
   return (
     <button
       role="switch"
+      aria-label={ariaLabel}
       aria-checked={value}
       onClick={() => onChange(!value)}
-      className={`relative h-6 w-11 rounded-full transition-all duration-200 ${
-        value ? 'bg-accent shadow-[0_0_12px_-2px_theme(colors.accent.glow)]' : 'bg-ink-500'
+      className={`relative h-6 w-11 rounded-full transition-colors duration-150 ${
+        value ? 'bg-accent-dim' : 'bg-ink-500'
       }`}
     >
       <span
-        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-all duration-200 ease-[cubic-bezier(.22,1,.36,1)] ${
-          value ? 'left-[22px]' : 'left-0.5'
+        className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white transition-transform duration-150 ${
+          value ? 'translate-x-5' : ''
         }`}
       />
     </button>
@@ -53,6 +60,7 @@ export function Slider({
   max = 100,
   step = 1,
   suffix = '',
+  ariaLabel,
 }: {
   value: number;
   onChange(next: number): void;
@@ -60,11 +68,13 @@ export function Slider({
   max?: number;
   step?: number;
   suffix?: string;
+  ariaLabel?: string;
 }) {
   return (
     <div className="flex items-center gap-3">
       <input
         type="range"
+        aria-label={ariaLabel}
         min={min}
         max={max}
         step={step}

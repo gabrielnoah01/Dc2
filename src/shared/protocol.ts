@@ -79,6 +79,8 @@ export interface RoomFeatures {
   mesh: boolean;
   /** O host aprova cada entrada na mão. */
   approval: boolean;
+  /** Credenciais temporárias de ICE da sala no domínio. */
+  managedIce?: RTCIceServer[];
 }
 
 export type ClientMessage =

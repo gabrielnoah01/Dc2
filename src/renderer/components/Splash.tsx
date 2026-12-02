@@ -33,19 +33,16 @@ export function Splash({ ready }: { ready: boolean }) {
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex flex-col items-center justify-center gap-6 bg-ink-950 transition-all duration-300 ${
-        leaving ? 'pointer-events-none scale-105 opacity-0' : 'opacity-100'
+      className={`home-background fixed inset-0 z-50 flex flex-col items-center justify-center gap-5 bg-ink-950 transition-opacity duration-300 ${
+        leaving ? 'pointer-events-none opacity-0' : 'opacity-100'
       }`}
     >
-      <div className="relative">
-        {/* Halo por trás do símbolo. */}
-        <div className="absolute inset-0 -z-10 animate-breathe rounded-full bg-accent/25 blur-3xl" />
-        <Logo size={88} animated />
+      <div className="brand-mark h-24 w-24">
+        <Logo size={66} />
       </div>
 
       <div className="flex flex-col items-center gap-2">
         <h1 className="text-2xl font-semibold tracking-tight text-slate-100">{APP_NAME}</h1>
-        <p className="text-xs text-slate-500">conversa direta, sem servidor no meio</p>
       </div>
 
       <div className="h-0.5 w-40 overflow-hidden rounded-full bg-ink-700">

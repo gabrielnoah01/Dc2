@@ -9,12 +9,12 @@ import type { SharePresetId } from '../webrtc/quality';
 
 interface Props {
   muted: boolean;
+  mutedSpeechAlert: boolean;
   deafened: boolean;
   micReady: boolean;
   sharing: boolean;
   leaving: boolean;
   isHost: boolean;
-  participantCount: number;
   /** Quantas telas estão no ar — várias ao mesmo tempo é permitido. */
   sharerCount: number;
   /** Termômetro da conexão: fica no rodapé, perto da contagem de gente. */
@@ -39,34 +39,45 @@ export function VoiceControls(props: Props) {
 
   return (
     <>
-      <footer className="flex items-center gap-3 border-t border-ink-700/70 bg-ink-800/70 px-4 py-3 backdrop-blur-sm">
+      {props.muted && props.mutedSpeechAlert && (
+        <div role="status" className="flex items-center gap-2 border-t border-amber-800/60 bg-amber-950/40 px-4 py-2 text-sm text-amber-200">
+          <Icon.micOff size={15} />
+          <span>Você está falando com o microfone mutado.</span>
+          <button className="btn-ghost ml-auto px-2 py-1 text-xs" onClick={props.onToggleMute}>
+            Reativar microfone
+          </button>
+        </div>
+      )}
+      <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-ink-700 bg-ink-900 px-4 py-2.5 lg:px-5">
         <button
-          className={props.muted ? 'btn bg-red-900 text-red-100 hover:bg-red-800' : 'btn-ghost'}
+          className={props.muted ? 'btn-danger px-3' : 'btn-ghost px-3'}
           onClick={props.onToggleMute}
+          aria-pressed={props.muted}
           disabled={!props.micReady}
           title={props.micReady ? '' : 'microfone indisponível'}
         >
           {props.muted ? <Icon.micOff size={15} /> : <Icon.mic size={15} />}
-          {props.muted ? 'Sem microfone' : 'Microfone ligado'}
+          {props.muted ? 'Microfone mutado' : 'Microfone'}
         </button>
 
         <button
-          className={props.deafened ? 'btn bg-red-900 text-red-100 hover:bg-red-800' : 'btn-ghost'}
+          className={props.deafened ? 'btn-danger px-3' : 'btn-ghost px-3'}
           onClick={props.onToggleDeafen}
+          aria-pressed={props.deafened}
           title="Para de ouvir todo mundo e cala seu microfone junto"
         >
           {props.deafened ? <Icon.headphonesOff size={15} /> : <Icon.headphones size={15} />}
-          {props.deafened ? 'Sem ouvir' : 'Ouvindo'}
+          {props.deafened ? 'Áudio silenciado' : 'Áudio'}
         </button>
 
         {props.sharing ? (
-          <button className="btn bg-red-900 text-red-100 hover:bg-red-800" onClick={props.onStopShare}>
+          <button className="btn-danger px-3" onClick={props.onStopShare}>
             <Icon.screen size={15} />
             Parar de compartilhar
           </button>
         ) : (
           <button
-            className="btn-ghost"
+            className="btn-ghost px-3"
             onClick={() => setPicking(true)}
           >
             <Icon.screenShare size={15} />
@@ -78,17 +89,18 @@ export function VoiceControls(props: Props) {
           <NetworkHealth health={props.health} participants={props.participants} />
         </div>
 
-        <span className="text-xs text-slate-500">
-          {props.participantCount} conectado(s)
-          {props.sharerCount > 0 && ` · ${props.sharerCount} tela(s) no ar`}
-        </span>
+        {props.sharerCount > 0 && (
+          <span className="text-xs tabular-nums text-slate-400">
+            {props.sharerCount === 1 ? '1 tela no ar' : `${props.sharerCount} telas no ar`}
+          </span>
+        )}
 
-        <button className="btn-ghost px-3" onClick={props.onOpenSettings} title="Configurações">
+        <button className="btn-ghost px-3" onClick={props.onOpenSettings} aria-label="Configurações" title="Configurações">
           <Icon.settings size={16} />
         </button>
 
         <button
-          className="btn bg-red-900 text-red-100 hover:bg-red-800"
+          className="btn-danger"
           onClick={props.onLeave}
           disabled={props.leaving}
         >

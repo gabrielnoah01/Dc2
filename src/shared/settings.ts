@@ -81,6 +81,8 @@ export interface NotificationSettings {
   soundOnJoin: boolean;
   soundOnLeave: boolean;
   soundOnMessage: boolean;
+  mutedSpeechReminder: boolean;
+  mutedSpeechIntervalSeconds: number;
   /** Volume dos avisos, 0–100. */
   volume: number;
   /** Aviso do sistema operacional quando chega mensagem no chat. */
@@ -187,9 +189,8 @@ export interface RecentServer {
  * A última sala em que estávamos, salva no disco para oferecer a volta na
  * tela inicial depois de sair ou perder a conexão.
  *
- * Guardamos os dois lados: o convidado volta pelo convite; o host reabre o
- * servidor com o *mesmo token*, e assim o código que os outros já têm continua
- * valendo. É o que faz a reconexão automática deles encontrar a sala de novo.
+ * O convidado pode voltar pelo convite de uma sala ativa. O anfitrião pode
+ * abrir outra sala com a mesma conversa e com um convite novo.
  */
 export interface LastSession {
   role: 'host' | 'guest';
@@ -198,10 +199,9 @@ export interface LastSession {
   /** Convidado: código completo para reentrar. Host: vazio. */
   invite: string;
   username: string;
-  /** Host: conversa, porta e token que mantêm o convite antigo válido. */
+  /** Host: conversa e porta para reabrir o servidor. */
   conversationId?: string;
   port?: number;
-  token?: string;
   /** Quando a sessão terminou. */
   endedAt: number;
   /**
@@ -293,6 +293,8 @@ export const DEFAULT_SETTINGS: Settings = {
     soundOnJoin: true,
     soundOnLeave: true,
     soundOnMessage: false,
+    mutedSpeechReminder: true,
+    mutedSpeechIntervalSeconds: 30,
     volume: 50,
     desktopOnMessage: true,
     onlyWhenUnfocused: true,
@@ -341,9 +343,21 @@ export function mergeSettings(stored: unknown): Settings {
       iceServers: sanitizeIceServers(source.network?.iceServers),
     },
     security: { ...DEFAULT_SETTINGS.security, ...(source.security ?? {}) },
-    app: { ...DEFAULT_SETTINGS.app, ...(source.app ?? {}) },
+    app: {
+      ...DEFAULT_SETTINGS.app,
+      ...(source.app ?? {}),
+      lastSession: migrateLastSession(source.app?.lastSession),
+    },
     peers: { ...(source.peers ?? {}) },
   };
+}
+
+function migrateLastSession(stored: LastSession | null | undefined): LastSession | null {
+  if (stored?.role !== 'host') return stored ?? null;
+  // Versões antigas guardavam as credenciais do anfitrião para reutilizar o convite.
+  const { token: _token, relayHostKey: _key, ...lastSession } =
+    stored as LastSession & { token?: string; relayHostKey?: string };
+  return lastSession;
 }
 
 /**

@@ -36,15 +36,15 @@ export function createMainWindow(): BrowserWindow {
     minWidth: 900,
     minHeight: 600,
     title: APP_NAME,
-    backgroundColor: '#08090d',
+    backgroundColor: '#10121b',
     show: false,
     autoHideMenuBar: true,
     // Esconde a barra do Windows mas mantém minimizar/maximizar/fechar nativos,
     // desenhados na cor do app em vez do cinza padrão do sistema.
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#0d0e13',
-      symbolColor: '#94a3b8',
+      color: '#141824',
+      symbolColor: '#cbd5e1',
       height: 32,
     },
     webPreferences: {

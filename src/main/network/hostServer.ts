@@ -17,6 +17,8 @@ import {
   MAX_CHAT_LENGTH,
   MAX_USERNAME_LENGTH,
   PROTOCOL_VERSION,
+  ROOM_ENDED_CLOSE_CODE,
+  ROOM_ENDED_REASON,
 } from '../../shared/constants';
 
 interface Connection {
@@ -123,6 +125,7 @@ export class HostServer {
         server.off('error', onceFailed);
         server.on('error', (error) => this.events.onError(error.message));
         this.server = server;
+        this.heartbeat = setInterval(() => this.checkPulse(), HEARTBEAT_INTERVAL_MS);
         this.emitParticipants();
         resolve();
       });
@@ -131,7 +134,6 @@ export class HostServer {
         this.handleConnection(socket, request.socket.remoteAddress ?? 'desconhecido');
       });
 
-      this.heartbeat = setInterval(() => this.checkPulse(), HEARTBEAT_INTERVAL_MS);
     });
   }
 
@@ -139,7 +141,7 @@ export class HostServer {
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
     for (const connection of this.connections.values()) {
-      connection.socket.close(1001, 'servidor encerrado');
+      connection.socket.close(ROOM_ENDED_CLOSE_CODE, ROOM_ENDED_REASON);
     }
     this.connections.clear();
     for (const entry of this.pending.values()) clearTimeout(entry.timer);

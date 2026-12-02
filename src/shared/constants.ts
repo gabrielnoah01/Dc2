@@ -14,6 +14,10 @@ export const DEFAULT_PORT = 51820;
  */
 export const PROTOCOL_VERSION = 3;
 
+/** Encerramento definitivo do anfitrião, enviado a quem estiver na sala. */
+export const ROOM_ENDED_CLOSE_CODE = 4002;
+export const ROOM_ENDED_REASON = 'o anfitrião encerrou a sala. Peça um novo convite.';
+
 /**
  * Batida do coração no WebSocket. Um cabo arrancado ou um Wi-Fi que sumiu não
  * fecha o socket: ele fica de pé, mudo, e os dois lados acham que a sala
@@ -46,7 +50,7 @@ export const MAX_USERNAME_LENGTH = 24;
  * passa por ele, então isso não reintroduz um servidor central. Deixe a lista
  * vazia se quiser um app 100% offline restrito à LAN.
  */
-export const ICE_SERVERS: RTCIceServer[] = [
+export const ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ];

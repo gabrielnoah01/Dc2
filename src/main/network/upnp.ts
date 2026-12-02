@@ -1,8 +1,7 @@
 import { createRequire } from 'node:module';
 import { APP_NAME } from '../../shared/constants';
 
-// A lib é CommonJS; o require direto evita depender de interop de ESM, que o
-// Node do Electron 33 ainda não faz para `require()`.
+// Carrega a lib de UPnP só quando o anfitrião usa mapeamento de porta.
 const nodeRequire = createRequire(__filename);
 
 export type PortMappingStatus = 'mapped' | 'unavailable';

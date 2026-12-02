@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { useSettings } from '../state/settings';
 import { Row, Section, Select, ShortcutInput, Slider, Toggle } from '../components/controls';
 import { IceServerEditor } from '../components/IceServerEditor';
-import { APP_NAME, MAX_USERNAME_LENGTH } from '@shared/constants';
-import type { ConversationSummary } from '@shared/ipc';
+import { MAX_USERNAME_LENGTH } from '@shared/constants';
+import type { ConversationSummary, UpdateStatus } from '@shared/ipc';
+import { Icon } from '../components/Icons';
 import { RetentionPicker } from '../components/RetentionPicker';
 import { NOISE_PROFILES } from '../webrtc/noiseSuppression';
 import type { NoiseSuppressionLevel } from '@shared/settings';
@@ -20,24 +21,38 @@ const NOISE_LEVEL_HINTS: Record<NoiseSuppressionLevel, string> = {
   max: `${NOISE_PROFILES.max.description} Desça um nível se comer o começo das frases`,
 };
 
+function describeUpdate(status: UpdateStatus): string {
+  switch (status.state) {
+    case 'idle': return 'Você já está na versão mais recente.';
+    case 'checking': return 'Procurando uma nova versão.';
+    case 'downloading': return `Baixando a versão ${status.version ?? ''} (${status.percent}%).`;
+    case 'available': return `Versão ${status.version} disponível para download.`;
+    case 'ready': return `Versão ${status.version ?? ''} pronta para instalar.`;
+    case 'unavailable': return status.detail || 'Não foi possível verificar se há atualizações.';
+  }
+}
+
 type Tab = 'audio' | 'chat' | 'shortcuts' | 'screen' | 'people' | 'network' | 'app';
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'audio', label: 'Voz e áudio' },
-  { id: 'chat', label: 'Chat e histórico' },
-  { id: 'shortcuts', label: 'Atalhos' },
-  { id: 'screen', label: 'Tela' },
-  { id: 'people', label: 'Pessoas' },
-  { id: 'network', label: 'Rede' },
-  { id: 'app', label: 'Aplicativo' },
+const TABS: { id: Tab; label: string; icon: typeof Icon.mic }[] = [
+  { id: 'audio', label: 'Voz e áudio', icon: Icon.mic },
+  { id: 'chat', label: 'Chat e histórico', icon: Icon.chat },
+  { id: 'shortcuts', label: 'Atalhos', icon: Icon.enter },
+  { id: 'screen', label: 'Tela', icon: Icon.screen },
+  { id: 'people', label: 'Pessoas', icon: Icon.users },
+  { id: 'network', label: 'Rede', icon: Icon.globe },
+  { id: 'app', label: 'Aplicativo', icon: Icon.settings },
 ];
 
-export default function SettingsScreen({ onClose }: { onClose(): void }) {
+export default function SettingsScreen({ update, onClose }: { update: UpdateStatus; onClose(): void }) {
   const [tab, setTab] = useState<Tab>('audio');
+  const [checkedUpdates, setCheckedUpdates] = useState(false);
+  const [updateActionFailed, setUpdateActionFailed] = useState(false);
   const settings = useSettings((s) => s.settings);
   const save = useSettings((s) => s.save);
   const reset = useSettings((s) => s.reset);
   const setPeer = useSettings((s) => s.setPeer);
+  const currentTab = TABS.find((item) => item.id === tab) ?? TABS[0];
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -48,26 +63,29 @@ export default function SettingsScreen({ onClose }: { onClose(): void }) {
   }, [onClose]);
 
   return (
-    <div className="fixed bottom-0 left-0 right-0 top-8 z-30 flex animate-fade-in bg-ink-900">
-      <nav className="flex w-56 shrink-0 flex-col gap-1 border-r border-ink-700/70 bg-ink-800/60 p-3 backdrop-blur-sm">
-        <h2 className="px-3 py-2 text-xs uppercase tracking-wide text-slate-500">
-          Configurações
-        </h2>
+    <div className="absolute inset-0 z-30 flex bg-ink-950">
+      <nav aria-label="Configurações" className="flex w-56 shrink-0 flex-col gap-1 overflow-y-auto border-r border-ink-700 bg-ink-900 p-3 lg:w-60 lg:p-4">
+        <div className="mb-3 flex items-center gap-2.5 px-2 pt-2">
+          <span className="surface-icon h-8 w-8"><Icon.settings size={16} /></span>
+          <h2 className="text-sm font-semibold text-slate-100">Configurações</h2>
+        </div>
         {TABS.map((item) => (
           <button
             key={item.id}
             onClick={() => setTab(item.id)}
-            className={`rounded-lg px-3 py-2 text-left text-sm transition-all duration-150 ${
+            aria-current={tab === item.id ? 'page' : undefined}
+            className={`flex items-center gap-3 rounded-[.625rem] px-3 py-2.5 text-left text-sm transition-colors ${
               tab === item.id
-                ? 'bg-ink-600 text-slate-100 shadow-sm'
-                : 'text-slate-400 hover:bg-ink-700/70 hover:text-slate-200'
+                ? 'bg-accent-soft font-semibold text-accent ring-1 ring-inset ring-accent/25'
+                : 'text-slate-300 hover:bg-ink-800 hover:text-white'
             }`}
           >
+            <item.icon size={16} />
             {item.label}
           </button>
         ))}
         <button
-          className="mt-auto rounded-md px-3 py-2 text-left text-xs text-slate-500 hover:text-red-300"
+          className="mt-auto rounded-lg px-3 py-2.5 text-left text-xs font-medium text-slate-400 transition-colors hover:bg-red-950 hover:text-red-200"
           onClick={() => {
             if (confirm('Voltar tudo ao padrão de fábrica?')) void reset();
           }}
@@ -77,22 +95,25 @@ export default function SettingsScreen({ onClose }: { onClose(): void }) {
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center gap-4 border-b border-ink-700 px-8 py-4">
-          <h1 className="text-lg font-medium">{TABS.find((item) => item.id === tab)?.label}</h1>
-          <button className="btn-ghost ml-auto" onClick={onClose}>
-            Fechar (Esc)
-          </button>
+        <header className="shrink-0 border-b border-ink-700 bg-ink-950 px-6 py-4 lg:px-8">
+          <div className="mx-auto flex max-w-3xl items-center gap-3">
+            <span className="surface-icon h-10 w-10"><currentTab.icon size={20} /></span>
+            <h1 className="text-2xl font-semibold tracking-tight text-white">{currentTab.label}</h1>
+            <button className="btn-ghost ml-auto gap-2.5" onClick={onClose}>
+              Fechar <kbd className="rounded bg-ink-950 px-1.5 py-0.5 font-sans text-[11px] text-slate-400">Esc</kbd>
+            </button>
+          </div>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
-          <div className="mx-auto flex max-w-2xl flex-col gap-6">
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 lg:px-8">
+          <div className="mx-auto flex max-w-3xl flex-col gap-4">
             {tab === 'audio' && <AudioTab />}
             {tab === 'chat' && <ChatTab />}
             {tab === 'shortcuts' && <ShortcutsTab />}
             {tab === 'screen' && <ScreenTab />}
             {tab === 'people' && <PeopleTab />}
             {tab === 'network' && <NetworkTab />}
-            {tab === 'app' && <AppTab />}
+            {tab === 'app' && renderAppTab()}
           </div>
         </div>
       </div>
@@ -607,8 +628,18 @@ export default function SettingsScreen({ onClose }: { onClose(): void }) {
     );
   }
 
-  function AppTab() {
+  function renderAppTab() {
     const { app, notifications } = settings;
+    const updateReady = update.state === 'ready' || update.state === 'available';
+    const updateBusy = update.state === 'checking' || update.state === 'downloading';
+
+    function runUpdateAction() {
+      setCheckedUpdates(true);
+      setUpdateActionFailed(false);
+      const action = updateReady ? window.only.installUpdate() : window.only.checkUpdate();
+      void action.catch(() => setUpdateActionFailed(true));
+    }
+
     return (
       <>
         <Section title="Identidade">
@@ -639,15 +670,29 @@ export default function SettingsScreen({ onClose }: { onClose(): void }) {
               onChange={(startWithWindows) => void save({ app: { startWithWindows } })}
             />
           </Row>
-          <Row
-            label="Procurar atualizações ao abrir"
-            hint={`Host e convidado precisam da mesma versão do ${APP_NAME} para conversar`}
-          >
+        </Section>
+
+        <Section title="Atualizações">
+          <Row label="Verificar automaticamente" hint="Ao abrir e a cada 15 minutos, inclusive na bandeja.">
             <Toggle
+              ariaLabel="Verificar atualizações automaticamente"
               value={app.checkUpdates}
               onChange={(checkUpdates) => void save({ app: { checkUpdates } })}
             />
           </Row>
+          <Row label="Versão do Only">
+            <button className="btn-ghost px-3 py-1.5 text-xs" disabled={updateBusy} onClick={runUpdateAction}>
+              {update.state === 'ready' ? 'Reiniciar e atualizar'
+                : update.state === 'available' ? 'Baixar versão'
+                  : update.state === 'checking' ? 'Verificando…'
+                    : update.state === 'downloading' ? 'Baixando…' : 'Verificar agora'}
+            </button>
+          </Row>
+          {(checkedUpdates || updateReady) && (
+            <p role="status" className="break-words text-xs text-slate-400">
+              {updateActionFailed ? 'Não foi possível abrir a atualização.' : describeUpdate(update)}
+            </p>
+          )}
         </Section>
 
         <Section title="Avisos sonoros">
@@ -675,6 +720,32 @@ export default function SettingsScreen({ onClose }: { onClose(): void }) {
               onChange={(volume) => void save({ notifications: { volume } })}
             />
           </Row>
+        </Section>
+
+        <Section title="Microfone mutado">
+          <Row
+            label="Avisar se eu falar mutado"
+            hint="Som e aviso no Only. Em segundo plano, aparece uma notificação do Windows."
+          >
+            <Toggle
+              ariaLabel="Avisar se eu falar mutado"
+              value={notifications.mutedSpeechReminder}
+              onChange={(mutedSpeechReminder) => void save({ notifications: { mutedSpeechReminder } })}
+            />
+          </Row>
+          {notifications.mutedSpeechReminder && (
+            <Row label="Intervalo mínimo entre avisos">
+              <Slider
+                ariaLabel="Intervalo mínimo entre avisos"
+                value={notifications.mutedSpeechIntervalSeconds}
+                min={15}
+                max={120}
+                step={15}
+                suffix=" s"
+                onChange={(mutedSpeechIntervalSeconds) => void save({ notifications: { mutedSpeechIntervalSeconds } })}
+              />
+            </Row>
+          )}
         </Section>
 
         <Section title="Avisos do sistema">

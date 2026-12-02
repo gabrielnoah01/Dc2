@@ -7,6 +7,7 @@ import { VoiceControls } from '../components/VoiceControls';
 import { ScreenShareView, type ScreenTile } from '../components/ScreenShareView';
 import { InviteBar } from '../components/InviteBar';
 import { JoinRequests } from '../components/JoinRequests';
+import { Icon } from '../components/Icons';
 import { useSettings } from '../state/settings';
 import type { ChatPayload } from '@shared/ipc';
 
@@ -81,8 +82,16 @@ export function ServerScreen() {
   }
 
   return (
-    <div className="flex h-full flex-col">
-      {isHost && connection && <InviteBar connection={connection} />}
+    <div className="flex h-full flex-col bg-ink-950">
+      <header className="flex shrink-0 items-center gap-4 border-b border-ink-700 bg-ink-900 px-4 py-2.5 lg:gap-6 lg:px-5">
+        <div className="flex shrink-0 items-center gap-3">
+          <span className="surface-icon h-10 w-10"><Icon.headphones size={20} /></span>
+          <h1 className="text-lg font-semibold tracking-tight text-white">
+            {isHost ? 'Seu servidor' : 'Servidor'}
+          </h1>
+        </div>
+        {isHost && connection && <InviteBar connection={connection} />}
+      </header>
       {isHost && <JoinRequests />}
 
       {(lastError || media.mediaError) && (
@@ -96,7 +105,7 @@ export function ServerScreen() {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 gap-3 p-3 lg:gap-4 lg:p-4">
         <ParticipantList
           participants={participants}
           selfId={selfId}
@@ -104,7 +113,7 @@ export function ServerScreen() {
           screenSharerIds={screenSharerIds}
         />
 
-        <main className="flex min-w-0 flex-1 flex-col">
+        <main className="room-panel flex min-w-0 flex-1 flex-col overflow-hidden">
           <ScreenShareView tiles={tiles} />
           <ChatPanel
             messages={messages}
@@ -117,12 +126,12 @@ export function ServerScreen() {
 
       <VoiceControls
         muted={media.muted}
+        mutedSpeechAlert={media.mutedSpeechAlert}
         deafened={media.deafened}
         micReady={media.micReady}
         sharing={media.sharingLocally}
         leaving={leaving}
         isHost={isHost}
-        participantCount={participants.length}
         sharerCount={tiles.length}
         health={media.health}
         participants={participants}

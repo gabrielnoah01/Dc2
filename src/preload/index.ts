@@ -16,7 +16,9 @@ const api: OnlyApi = {
   reconnectNow: () => ipcRenderer.invoke(IPC.reconnectNow),
   cancelReconnect: () => ipcRenderer.invoke(IPC.cancelReconnect),
   forgetLastSession: () => ipcRenderer.invoke(IPC.forgetLastSession),
+  takePendingInvite: () => ipcRenderer.invoke(IPC.takePendingInvite),
   sendChat: (payload) => ipcRenderer.invoke(IPC.sendChat, payload),
+  notifyMutedSpeech: () => ipcRenderer.invoke(IPC.notifyMutedSpeech),
   requestAttachment: (messageId) => ipcRenderer.invoke(IPC.requestAttachment, messageId),
   listConversations: () => ipcRenderer.invoke(IPC.listConversations),
   deleteConversation: (id) => ipcRenderer.invoke(IPC.deleteConversation, id),
@@ -26,6 +28,7 @@ const api: OnlyApi = {
   getScreenSources: () => ipcRenderer.invoke(IPC.getScreenSources),
   selectScreenSource: (sourceId) => ipcRenderer.invoke(IPC.selectScreenSource, sourceId),
   checkUpdate: () => ipcRenderer.invoke(IPC.checkUpdate),
+  getUpdateStatus: () => ipcRenderer.invoke(IPC.getUpdateStatus),
   installUpdate: () => ipcRenderer.invoke(IPC.installUpdate),
   getSettings: () => ipcRenderer.invoke(IPC.getSettings),
   updateSettings: (patch) => ipcRenderer.invoke(IPC.updateSettings, patch),
@@ -50,6 +53,8 @@ const api: OnlyApi = {
   onShortcut: (handler) => subscribe(IPC_EVENT.shortcut, handler),
   onWindowActivity: (handler) => subscribe(IPC_EVENT.windowActivity, handler),
   onConnection: (handler) => subscribe(IPC_EVENT.connection, handler),
+  onManagedIce: (handler) => subscribe(IPC_EVENT.managedIce, handler),
+  onInviteActivated: (handler) => subscribe(IPC_EVENT.inviteActivated, handler),
 };
 
 contextBridge.exposeInMainWorld('only', api);

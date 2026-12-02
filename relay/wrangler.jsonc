@@ -1,0 +1,15 @@
+{
+  "name": "only-room-relay",
+  "main": "index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "rooms.fsociety.city", "custom_domain": true }],
+  "rules": [{ "type": "Data", "globs": ["**/icon.png"], "fallthrough": true }],
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "DomainRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DomainRoom"] }],
+  "ratelimits": [
+    { "name": "ROOM_CONNECTIONS", "namespace_id": "51820", "simple": { "limit": 60, "period": 60 } }
+  ]
+}

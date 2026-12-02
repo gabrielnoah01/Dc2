@@ -28,6 +28,8 @@ export type Role = 'host' | 'guest' | null;
 export interface CreateServerOptions {
   username: string;
   port: number;
+  /** Usa o domínio do Only para o convite de internet. */
+  useDomain?: boolean;
   /** Conversa a continuar. Ausente = começa uma nova. */
   conversationId?: string;
   /**
@@ -103,12 +105,15 @@ export const IPC = {
   reconnectNow: 'session:reconnect-now',
   cancelReconnect: 'session:reconnect-cancel',
   forgetLastSession: 'session:last-forget',
+  takePendingInvite: 'session:pending-invite',
   sendChat: 'chat:send',
+  notifyMutedSpeech: 'voice:notify-muted-speech',
   sendSignal: 'rtc:signal',
   setScreenShare: 'screenshare:set',
   getScreenSources: 'screenshare:sources',
   selectScreenSource: 'screenshare:select-source',
   checkUpdate: 'update:check',
+  getUpdateStatus: 'update:status',
   installUpdate: 'update:install',
   requestAttachment: 'chat:request-attachment',
   listConversations: 'chat:list-conversations',
@@ -132,6 +137,8 @@ export const IPC_EVENT = {
   error: 'event:error',
   update: 'event:update',
   connection: 'event:connection',
+  managedIce: 'event:managed-ice',
+  inviteActivated: 'event:invite-activated',
   history: 'event:history',
   attachment: 'event:attachment',
   settings: 'event:settings',
@@ -171,6 +178,7 @@ export type ReconnectStatus =
 export type UpdateStatus =
   | { state: 'idle'; version?: string }
   | { state: 'checking'; version?: string }
+  | { state: 'available'; version: string }
   | {
       state: 'downloading';
       version?: string;
@@ -203,7 +211,9 @@ export interface OnlyApi {
   /** Para de tentar: a pessoa prefere voltar para a tela inicial. */
   cancelReconnect(): Promise<void>;
   forgetLastSession(): Promise<void>;
+  takePendingInvite(): Promise<string | null>;
   sendChat(payload: ChatPayload): Promise<void>;
+  notifyMutedSpeech(): Promise<boolean>;
   /** Pede a imagem cheia de uma mensagem antiga do histórico. */
   requestAttachment(messageId: string): Promise<void>;
   listConversations(): Promise<ConversationSummary[]>;
@@ -216,6 +226,7 @@ export interface OnlyApi {
   /** Arma a fonte que o próximo `getDisplayMedia()` deve devolver. */
   selectScreenSource(sourceId: string): Promise<boolean>;
   checkUpdate(): Promise<UpdateStatus>;
+  getUpdateStatus(): Promise<UpdateStatus>;
   installUpdate(): Promise<void>;
 
   getSettings(): Promise<Settings>;
@@ -250,6 +261,8 @@ export interface OnlyApi {
   onJoinPending(handler: (reason: string) => void): () => void;
   /** Dados de rede que chegam depois da sala abrir (UPnP, IP público). */
   onConnection(handler: (info: ConnectionUpdate) => void): () => void;
+  onManagedIce(handler: (servers: RTCIceServer[]) => void): () => void;
+  onInviteActivated(handler: () => void): () => void;
 }
 
 /** Imagem já comprimida pelo remetente, pronta para viajar. */
@@ -313,4 +326,4 @@ export interface ConnectionUpdate {
  *  - `tunnel`:   ponte de pé, o convite de internet é o endereço dela.
  *  - `closed`:   sem porta e sem ponte — só rede local.
  */
-export type PortStatus = 'checking' | 'mapped' | 'tunneling' | 'tunnel' | 'closed';
+export type PortStatus = 'checking' | 'mapped' | 'tunneling' | 'tunnel' | 'closed' | 'domain' | 'domain-offline';

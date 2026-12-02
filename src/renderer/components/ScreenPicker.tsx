@@ -3,6 +3,7 @@ import type { ScreenSource } from '@shared/ipc';
 import { SHARE_PRESETS, type SharePresetId } from '../webrtc/quality';
 import { useSettings } from '../state/settings';
 import { useWindowActivity } from '../state/windowActivity';
+import { Icon } from './Icons';
 
 interface Props {
   listSources(): Promise<ScreenSource[]>;
@@ -85,11 +86,14 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
     >
       <div
         className="card flex max-h-full w-full max-w-3xl animate-pop-in flex-col gap-4"
+        role="dialog"
+        aria-labelledby="share-title"
         onClick={(event) => event.stopPropagation()}
       >
         <header className="flex items-center gap-3">
-          <h2 className="text-lg font-medium">Compartilhar tela</h2>
-          <div className="ml-auto flex gap-1 rounded-md bg-ink-900 p-1 text-xs">
+          <span className="surface-icon h-10 w-10"><Icon.screenShare size={20} /></span>
+          <h2 id="share-title" className="text-lg font-semibold tracking-tight text-white">Compartilhar tela</h2>
+          <div className="ml-auto flex gap-1 rounded-lg border border-ink-700 bg-ink-950 p-1 text-xs">
             <TabButton active={tab === 'screen'} onClick={() => setTab('screen')}>
               Telas ({screens.length})
             </TabButton>
@@ -109,18 +113,19 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
               {tab === 'screen' ? 'Nenhum monitor detectado.' : 'Nenhuma janela aberta.'}
             </p>
           ) : (
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+          <div className="grid grid-cols-2 gap-3 p-1 md:grid-cols-3">
               {visible.map((source) => {
                 const isSelected = selected === source.id;
                 return (
                   <button
                     key={source.id}
+                    aria-pressed={isSelected}
                     onClick={() => setSelected(source.id)}
                     onDoubleClick={() => void confirm()}
-                    className={`rounded-lg p-2 text-left ring-1 transition-all duration-200 ${
+                    className={`rounded-xl p-2 text-left ring-1 ring-inset transition-colors duration-150 ${
                       isSelected
-                        ? 'scale-[1.02] bg-ink-700 shadow-glow ring-2 ring-accent'
-                        : 'ring-ink-600 hover:bg-ink-700 hover:ring-ink-500'
+                        ? 'bg-accent-soft ring-2 ring-accent'
+                        : 'bg-ink-900 ring-ink-600 hover:bg-ink-700 hover:ring-ink-500'
                     }`}
                   >
                     <img
@@ -144,28 +149,29 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-t border-ink-600 pt-3">
-          <span className="text-xs uppercase tracking-wide text-slate-500">Modo</span>
+          <span className="text-xs font-medium text-slate-300">Modo</span>
           {Object.values(SHARE_PRESETS).map((option) => (
             <button
               key={option.id}
+              aria-pressed={preset === option.id}
               onClick={() => setPreset(option.id)}
               title={option.description}
               className={`rounded-md px-3 py-1.5 text-xs transition-colors ${
                 preset === option.id
-                  ? 'bg-accent text-white'
+                  ? 'bg-accent-dim font-semibold text-white'
                   : 'bg-ink-900 text-slate-400 hover:text-slate-200'
               }`}
             >
               {option.label}
             </button>
           ))}
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-slate-400">
             {SHARE_PRESETS[preset].description}
           </span>
         </div>
 
         <footer className="flex items-center gap-2">
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-slate-400">
             {tab === 'screen'
               ? 'A tela inteira, incluindo tudo o que estiver nela.'
               : 'Só a janela escolhida — o resto fica privado.'}
@@ -194,7 +200,8 @@ function TabButton({
   return (
     <button
       onClick={onClick}
-      className={`rounded px-3 py-1 transition-colors ${
+      aria-pressed={active}
+      className={`rounded-md px-3 py-1.5 transition-colors ${
         active ? 'bg-ink-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'
       }`}
     >

@@ -1,12 +1,15 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import { createMainWindow, revealWindow } from './window';
 import { registerIpcHandlers, disposeSession } from './ipc/handlers';
 import { registerDisplayMediaHandler } from './screenSource';
-import { checkForUpdates, registerUpdater } from './updater';
+import { registerUpdater, startUpdateChecks, stopUpdateChecks } from './updater';
 import { applySystemSettings, loadSettings } from './settings';
 import { registerShortcuts, unregisterShortcuts } from './shortcuts';
 import { createTray, destroyTray } from './tray';
 import { logToFile, step } from './log';
+import { APP_PROTOCOL } from '../shared/constants';
+import { IPC, IPC_EVENT } from '../shared/ipc';
+import { parseInvite } from '../shared/inviteLink';
 
 // Uma segunda instância seria útil só para testes locais (host + convidado na
 // mesma máquina), então em desenvolvimento não bloqueamos instâncias extras.
@@ -57,7 +60,20 @@ if (!primary) {
   app.exit(0);
 }
 
-app.on('second-instance', () => {
+let pendingInvite: string | null = null;
+
+function receiveInvite(args: string[]): void {
+  const invite = args.find((arg) => arg.startsWith(`${APP_PROTOCOL}://`) && parseInvite(arg)?.relayRoom);
+  if (!invite) return;
+  pendingInvite = invite;
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(IPC_EVENT.inviteActivated);
+  }
+}
+
+if (primary) receiveInvite(process.argv);
+app.on('second-instance', (_event, args) => {
+  receiveInvite(args);
   logToFile('boot', 'segunda abertura — trazendo a janela existente para a frente');
   const [window] = BrowserWindow.getAllWindows();
   if (window) revealWindow(window);
@@ -76,6 +92,14 @@ app.whenReady().then(() => {
   // Cada etapa isolada: uma falhando não pode impedir a janela de abrir, que é
   // o que transformava um erro qualquer em "app invisível rodando de fundo".
   step('canais IPC', () => registerIpcHandlers());
+  ipcMain.handle(IPC.takePendingInvite, () => {
+    const invite = pendingInvite;
+    pendingInvite = null;
+    return invite;
+  });
+  if (app.isPackaged && process.platform === 'win32' && !process.env.PORTABLE_EXECUTABLE_FILE) {
+    step('links de convite', () => app.setAsDefaultProtocolClient(APP_PROTOCOL));
+  }
   step('captura de tela', () => registerDisplayMediaHandler());
   step('atualizador', () => registerUpdater());
   step('atalhos globais', () => registerShortcuts(settings));
@@ -96,9 +120,7 @@ app.whenReady().then(() => {
     logToFile('boot', 'bandeja indisponível — fechar a janela vai encerrar o app');
   }
 
-  // Checa em segundo plano: host e convidado precisam da mesma versão do
-  // protocolo, então quanto antes a atualização chegar, melhor.
-  if (settings.app.checkUpdates) setTimeout(() => void checkForUpdates(), 4000);
+  startUpdateChecks();
   logToFile('boot', 'pronto');
 
   app.on('activate', () => {
@@ -114,6 +136,7 @@ app.on('window-all-closed', () => {
 
 // Fecha sockets e libera a porta mapeada antes de sair.
 app.on('before-quit', () => {
+  stopUpdateChecks();
   unregisterShortcuts();
   destroyTray();
   disposeSession();

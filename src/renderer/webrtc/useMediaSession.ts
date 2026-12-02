@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Participant } from '@shared/protocol';
 import type { Role, ScreenSource, ShortcutAction } from '@shared/ipc';
-import { peerSettings, type Settings } from '@shared/settings';
+import { DEFAULT_SETTINGS, peerSettings, type Settings } from '@shared/settings';
 import { VoiceManager } from './voiceManager';
 import { ScreenShareManager, type RemoteScreen } from './screenShareManager';
 import type { SharePresetId } from './quality';
@@ -9,6 +9,7 @@ import { EMPTY_HEALTH, NetHealthProbe, SAMPLE_INTERVAL_MS, type NetHealth } from
 import { useSettings } from '../state/settings';
 import { useWindowActivity } from '../state/windowActivity';
 import { useShallow } from 'zustand/react/shallow';
+import { playCue } from '../sounds';
 
 interface SessionInfo {
   role: Role;
@@ -19,6 +20,7 @@ interface SessionInfo {
 interface MediaSession {
   micReady: boolean;
   muted: boolean;
+  mutedSpeechAlert: boolean;
   deafened: boolean;
   speakingIds: string[];
   sharingLocally: boolean;
@@ -49,6 +51,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
   const hidden = activity === 'hidden';
   const [micReady, setMicReady] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [mutedSpeechAlert, setMutedSpeechAlert] = useState(false);
   const [deafened, setDeafened] = useState(false);
   const [speakingIds, setSpeakingIds] = useState<string[]>([]);
   const [sharingLocally, setSharingLocally] = useState(false);
@@ -59,6 +62,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
 
   const isHost = role === 'host';
   const hostId = isHost ? selfId : (participants.find((p) => p.isHost)?.id ?? null);
+  const { mutedSpeechReminder, mutedSpeechIntervalSeconds } = settings.notifications;
 
   /**
    * O gerente de voz conhece ids; as preferências são salvas por nome (id muda
@@ -88,6 +92,14 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
         isHost,
         hostId,
         onSpeaking: setSpeakingIds,
+        onMutedSpeech: () => {
+          setMutedSpeechAlert(true);
+          void window.only.notifyMutedSpeech().catch(() => false).then((shown) => {
+            if (shown || voiceRef.current !== voice || !voice.isMuted) return;
+            const { notifications } = useSettings.getState().settings;
+            if (notifications.mutedSpeechReminder) playCue('muted-speech', notifications.volume);
+          });
+        },
         onError: setMediaError,
         resolvePeerAudio,
       },
@@ -129,6 +141,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
       voiceRef.current = null;
       screenRef.current = null;
       setMicReady(false);
+      setMutedSpeechAlert(false);
       setSpeakingIds([]);
       setLocalScreen(null);
       setRemoteScreens([]);
@@ -155,6 +168,20 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     voiceRef.current?.setSpeakingVisible(!hidden);
   }, [hidden, hostId, selfId]);
 
+  useEffect(() => {
+    const seconds = Number.isFinite(mutedSpeechIntervalSeconds)
+      ? Math.max(15, Math.min(120, mutedSpeechIntervalSeconds))
+      : DEFAULT_SETTINGS.notifications.mutedSpeechIntervalSeconds;
+    voiceRef.current?.setMutedSpeechInterval(mutedSpeechReminder ? seconds * 1000 : null);
+    if (!mutedSpeechReminder) setMutedSpeechAlert(false);
+  }, [mutedSpeechReminder, mutedSpeechIntervalSeconds, hostId, selfId]);
+
+  useEffect(() => {
+    if (!mutedSpeechAlert) return;
+    const timer = window.setTimeout(() => setMutedSpeechAlert(false), 7_000);
+    return () => window.clearTimeout(timer);
+  }, [mutedSpeechAlert]);
+
   // Preferências mudaram: dispositivo, ganho, volumes, modo de voz.
   useEffect(() => {
     void voiceRef.current?.applySettings(audio);
@@ -171,6 +198,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     const next = !voice.isMuted;
     voice.setMuted(next);
     setMuted(next);
+    if (!next) setMutedSpeechAlert(false);
     // Sair do mudo enquanto ensurdecido não faz sentido: religa a audição junto.
     if (!next && voice.isDeafened) {
       voice.setDeafened(false);
@@ -260,6 +288,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     () => ({
       micReady,
       muted,
+      mutedSpeechAlert,
       deafened,
       speakingIds,
       sharingLocally,
@@ -276,6 +305,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     [
       micReady,
       muted,
+      mutedSpeechAlert,
       deafened,
       speakingIds,
       sharingLocally,

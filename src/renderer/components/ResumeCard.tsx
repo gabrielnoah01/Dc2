@@ -11,32 +11,33 @@ export function ResumeCard({ busy, onReconnect }: {
   const isHost = last.role === 'host';
 
   return (
-    <div className="z-10 mt-6 w-full max-w-md animate-pop-in rounded-xl bg-ink-900/80 p-3 ring-1 ring-ink-700">
-      <div className="flex items-center gap-3">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
-          <Icon.globe size={14} />
+    <aside aria-label="Último servidor" className="rounded-2xl border border-ink-600 bg-ink-800 p-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="surface-icon h-9 w-9">
+          <Icon.globe size={17} />
         </span>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm text-slate-200">{isHost ? 'Seu último servidor' : 'Último servidor'}</p>
-          <p className="truncate font-mono text-[11px] text-slate-400" title={last.label}>
+        <div className="min-w-0 flex-1 basis-28">
+          <p className="text-sm font-medium text-slate-100">{isHost ? 'Seu último servidor' : 'Último servidor'}</p>
+          <p className="truncate text-xs text-slate-400" title={last.label}>
             {last.label}
           </p>
         </div>
         <button
-          className="btn-primary shrink-0 px-3 py-1.5 text-xs"
+          className="btn-ghost shrink-0 px-3 py-1.5 text-xs"
           disabled={busy}
+          title={isHost ? 'Reabre a conversa com um novo convite' : undefined}
           onClick={() => void onReconnect(last.role)}
         >
           {isHost ? 'Reabrir' : 'Reconectar'}
         </button>
         <button
-          className="btn-ghost shrink-0 px-3 py-1.5 text-xs"
+          className="rounded-lg px-1.5 py-2 text-xs text-slate-400 transition-colors hover:text-red-200 disabled:opacity-50"
           disabled={busy}
           onClick={() => void window.only.forgetLastSession()}
         >
           Esquecer
         </button>
       </div>
-    </div>
+    </aside>
   );
 }

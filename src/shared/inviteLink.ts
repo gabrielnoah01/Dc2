@@ -1,4 +1,12 @@
 import { APP_PROTOCOL, TOKEN_LENGTH } from './constants';
+import {
+  DOMAIN_RELAY_HOST,
+  DOMAIN_RELAY_ORIGIN,
+  isRelayKey,
+  relayInvitePath,
+  relayRoomFromInvitePath,
+  relayRoomPath,
+} from './domainRelay';
 
 export interface InviteInfo {
   host: string;
@@ -10,6 +18,8 @@ export interface InviteInfo {
    * para um nome que a borda da Cloudflare resolve.
    */
   secure?: boolean;
+  /** Identificador de uma sala aberta usando o domínio do Only. */
+  relayRoom?: string;
 }
 
 const BASE62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -35,20 +45,26 @@ export function generateToken(length = TOKEN_LENGTH): string {
  * Forma curta e copiável, a que o usuário vê: `203.0.113.5:51820#Xk29Ab3F` no
  * caminho direto, `wss://algo.trycloudflare.com#Xk29Ab3F` quando é túnel.
  */
-export function buildInviteCode({ host, port, token, secure }: InviteInfo): string {
+export function buildInviteCode({ host, port, token, secure, relayRoom }: InviteInfo): string {
+  if (relayRoom) return `${DOMAIN_RELAY_ORIGIN}${relayInvitePath(relayRoom)}#${token}`;
   if (secure) return `wss://${host}#${token}`;
   return `${host}:${port}#${token}`;
 }
 
 /** Forma URI, para quando o protocolo estiver registrado no Windows. */
-export function buildInviteUrl({ host, port, token, secure }: InviteInfo): string {
+export function buildInviteUrl({ host, port, token, secure, relayRoom }: InviteInfo): string {
+  if (relayRoom) {
+    const params = new URLSearchParams({ room: relayRoom, token });
+    return `${APP_PROTOCOL}://join?${params}`;
+  }
   const params = new URLSearchParams({ host, port: String(port), token });
   if (secure) params.set('secure', '1');
   return `${APP_PROTOCOL}://join?${params.toString()}`;
 }
 
 /** Endereço WebSocket para onde o convidado disca. */
-export function inviteAddress({ host, port, secure }: InviteInfo): string {
+export function inviteAddress({ host, port, secure, relayRoom }: InviteInfo): string {
+  if (relayRoom) return `wss://${DOMAIN_RELAY_HOST}${relayRoomPath(relayRoom, 'guest')}`;
   // IPv6 literal precisa de colchetes na URL.
   const needsBrackets = host.includes(':') && !host.startsWith('[');
   const target = needsBrackets ? `[${host}]` : host;
@@ -71,12 +87,32 @@ export function parseInvite(input: string): InviteInfo | null {
   if (text.toLowerCase().startsWith(`${APP_PROTOCOL}://`)) {
     return parseInviteUrl(text);
   }
+  if (/^https:\/\//i.test(text)) return parseDomainInvite(text);
   return parseInviteCode(text);
+}
+
+function parseDomainInvite(text: string): InviteInfo | null {
+  try {
+    const url = new URL(text);
+    if (url.origin !== DOMAIN_RELAY_ORIGIN || url.username || url.password) return null;
+    return relayInvite(relayRoomFromInvitePath(url.pathname), url.hash.slice(1));
+  } catch {
+    return null;
+  }
+}
+
+function relayInvite(room: unknown, token: unknown): InviteInfo | null {
+  if (!isRelayKey(room) || !isRelayKey(token)) return null;
+  return { host: DOMAIN_RELAY_HOST, port: TLS_PORT, secure: true, token, relayRoom: room };
 }
 
 function parseInviteUrl(text: string): InviteInfo | null {
   try {
     const url = new URL(text);
+    if (url.searchParams.has('room')) {
+      if (url.hostname !== 'join') return null;
+      return relayInvite(url.searchParams.get('room'), url.searchParams.get('token'));
+    }
     const host = url.searchParams.get('host');
     const token = url.searchParams.get('token');
     const secure = url.searchParams.get('secure') === '1';

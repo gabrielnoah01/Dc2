@@ -1,12 +1,12 @@
 /**
  * Avisos sonoros sintetizados na hora.
  *
- * Gerar por código em vez de embutir arquivos de áudio: são três bipes curtos,
+ * Gerar por código em vez de embutir arquivos de áudio: são bipes curtos,
  * não vale carregar megabytes no instalador nem lidar com caminho de asset
  * dentro do `asar`.
  */
 
-export type Cue = 'join' | 'leave' | 'message';
+export type Cue = 'join' | 'leave' | 'message' | 'muted-speech';
 
 /** Frequências escolhidas para o ouvido distinguir sem precisar pensar. */
 const CUES: Record<Cue, { notes: number[]; duration: number }> = {
@@ -16,6 +16,7 @@ const CUES: Record<Cue, { notes: number[]; duration: number }> = {
   leave: { notes: [783.99, 523.25], duration: 0.09 },
   // Nota única, curta e discreta.
   message: { notes: [880], duration: 0.06 },
+  'muted-speech': { notes: [659.25, 659.25], duration: 0.11 },
 };
 
 let context: AudioContext | null = null;

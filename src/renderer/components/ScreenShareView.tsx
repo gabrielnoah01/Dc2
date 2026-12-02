@@ -159,7 +159,7 @@ export const ScreenShareView = memo(function ScreenShareView({ tiles }: Props) {
       {shut.length > 0 && <ClosedStrip tiles={shut} onOpen={toggleClosed} />}
 
       {paused && open.length > 0 && (
-        <span className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-ink-950/80 px-2 py-1 text-[11px] text-slate-400 backdrop-blur-sm">
+        <span className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-ink-950/80 px-2 py-1 text-[11px] text-slate-400">
           vídeo pausado — janela minimizada
         </span>
       )}
@@ -295,7 +295,7 @@ function ScreenTileView({
         </div>
       )}
 
-      <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-md bg-ink-950/80 px-2 py-1 text-xs text-slate-200 backdrop-blur-sm">
+      <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-md bg-ink-950/80 px-2 py-1 text-xs text-slate-200">
         <Icon.screen size={12} className={tile.isLocal ? 'text-accent' : 'text-speak'} />
         {tile.isLocal ? 'Você está compartilhando' : tile.label}
       </span>
@@ -303,7 +303,7 @@ function ScreenTileView({
       <div className="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
         {focused && (
           <button
-            className="rounded-md bg-ink-950/80 p-2 text-slate-300 backdrop-blur-sm transition-colors hover:text-white"
+            className="rounded-md bg-ink-950/80 p-2 text-slate-300 transition-colors hover:text-white"
             onClick={onToggleFullscreen}
             title={fullscreen ? 'Sair da tela cheia (F ou Esc)' : 'Tela cheia (F)'}
           >
@@ -311,7 +311,7 @@ function ScreenTileView({
           </button>
         )}
         <button
-          className="rounded-md bg-ink-950/80 p-2 text-slate-300 backdrop-blur-sm transition-colors hover:text-white"
+          className="rounded-md bg-ink-950/80 p-2 text-slate-300 transition-colors hover:text-white"
           onClick={onClose}
           title={
             tile.isLocal

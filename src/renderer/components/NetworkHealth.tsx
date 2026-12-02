@@ -37,7 +37,7 @@ export function NetworkHealth({
       </button>
 
       {open && (
-        <div className="absolute bottom-full right-0 z-30 mb-2 w-64 animate-fade-up rounded-lg border border-ink-700/70 bg-ink-900/95 p-3 shadow-pop backdrop-blur-md">
+        <div className="absolute bottom-full right-0 z-30 mb-2 w-64 animate-fade-up rounded-xl border border-ink-600 bg-ink-900 p-3 shadow-pop">
           <p className="text-xs font-medium text-slate-200">Conexões</p>
           <ul className="mt-2 flex flex-col gap-2">
             {health.peers.map((peer) => (
@@ -80,7 +80,7 @@ const TONE: Record<NetGrade, string> = {
 function Dot({ grade }: { grade: NetGrade }) {
   return (
     <span
-      className={`h-2 w-2 shrink-0 rounded-full ${TONE[grade]} ${grade === 'poor' ? 'animate-breathe' : ''}`}
+      className={`h-2 w-2 shrink-0 rounded-full ${TONE[grade]}`}
     />
   );
 }

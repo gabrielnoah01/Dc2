@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron';
 import { listScreenSources, selectScreenSource } from '../screenSource';
-import { checkForUpdates, installUpdate } from '../updater';
+import { checkForUpdates, checkForUpdatesInBackground, getUpdateStatus, installUpdate } from '../updater';
 import { loadSettings, resetSettings, updateSettings } from '../settings';
 import {
   appendMessage,
@@ -16,12 +16,13 @@ import {
   pruneMessages,
   recentMessages,
 } from '../chatStore';
-import { notifyChat } from '../notify';
+import { notifyChat, notifyMutedSpeech } from '../notify';
 import { registerShortcuts } from '../shortcuts';
 import { globalShortcut } from 'electron';
 import type { SettingsPatch } from '../../shared/ipc';
 import { HostServer } from '../network/hostServer';
 import { GuestClient } from '../network/guestClient';
+import { createRelayKey, DomainHostRelay, parseManagedIceServers } from '../network/domainRelay';
 import { mapPort, unmapPort, type PortMappingResult } from '../network/upnp';
 import { startTunnel, stopTunnel } from '../network/tunnel';
 import { resolveLocalIp, resolvePublicIp } from '../network/publicIp';
@@ -42,6 +43,7 @@ import {
   SignalPayload,
 } from '../../shared/ipc';
 import type { LastSession } from '../../shared/settings';
+import { DOMAIN_RELAY_HOST } from '../../shared/domainRelay';
 import { ChatMessage, Participant, RoomFeatures, ServerMessage } from '../../shared/protocol';
 import {
   InviteInfo,
@@ -56,6 +58,7 @@ interface Session {
   role: Exclude<Role, null>;
   host?: HostServer;
   guest?: GuestClient;
+  relay?: DomainHostRelay;
 }
 
 let session: Session | null = null;
@@ -64,27 +67,19 @@ let session: Session | null = null;
 // Volta automática depois de uma queda
 // ---------------------------------------------------------------------------
 
-/**
- * O que basta para refazer exatamente a mesma sala. Os dois lados se ajudam: o
- * host reabre com o *mesmo token e a mesma porta*, então o convite que os
- * convidados já têm continua valendo e a tentativa silenciosa deles casa com a
- * volta dele — ninguém precisa recolher código nem combinar nada por fora.
- */
+/** O host guarda a conversa e o convidado guarda o link da sala em que entrou. */
 type ReconnectPlan =
   | {
       role: 'host';
       label: string;
       username: string;
       port: number;
-      token: string;
       conversationId?: string;
     }
   | { role: 'guest'; label: string; username: string; invite: string };
 
 /**
- * Espera crescente: as primeiras tentativas são quase imediatas (o caso comum é
- * um tropeço de Wi-Fi de dois segundos) e depois espaçam, dando tempo do host
- * reabrir o app sem que a gente desista antes dele voltar.
+ * Espera crescente para voltar à sala após uma interrupção temporária da rede.
  */
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 20_000, 30_000, 30_000];
 const MAX_ATTEMPTS = RETRY_DELAYS_MS.length;
@@ -115,7 +110,6 @@ function rememberSession(dropped: boolean, reason?: string): void {
     username: plan.username,
     conversationId: plan.role === 'host' ? plan.conversationId : undefined,
     port: plan.role === 'host' ? plan.port : undefined,
-    token: plan.role === 'host' ? plan.token : undefined,
     endedAt: Date.now(),
     dropped,
     reason,
@@ -128,13 +122,12 @@ function planFromLastSession(last: LastSession): ReconnectPlan | null {
     if (!last.invite) return null;
     return { role: 'guest', label: last.label, username: last.username, invite: last.invite };
   }
-  if (!last.port || !last.token) return null;
+  if (!last.port) return null;
   return {
     role: 'host',
     label: last.label,
     username: last.username,
     port: last.port,
-    token: last.token,
     conversationId: last.conversationId,
   };
 }
@@ -146,10 +139,12 @@ async function connectFromPlan(saved: ReconnectPlan): Promise<ActionResult<Recon
     return { ok: true, data: { state: 'reconnected', role: 'guest', ...result.data } };
   }
 
-  const result = await startHostSession(
-    { username: saved.username, port: saved.port, conversationId: saved.conversationId },
-    saved.token,
-  );
+  const result = await startHostSession({
+    username: saved.username,
+    port: saved.port,
+    conversationId: saved.conversationId,
+    useDomain: saved.label === DOMAIN_RELAY_HOST,
+  });
   if (!result.ok) return result;
 
   const { selfId, participants, features, token: _token, ...connection } = result.data;
@@ -185,9 +180,22 @@ function forgetPlan(): void {
  * O socket caiu sem ninguém ter pedido. A tela da sala continua de pé: quem
  * estava conversando não perde o histórico nem a lista de quem estava lá.
  */
-function handleDrop(reason: string, from: number): void {
+function handleDrop(reason: string, from: number, ended: boolean): void {
   if (from !== generation) return; // eco de uma sessão antiga
   session = null;
+
+  if (ended) {
+    const closedInvite = plan?.role === 'guest' ? plan.invite : undefined;
+    forgetPlan();
+    updateSettings({
+      app: {
+        lastSession: null,
+        recentServers: loadSettings().app.recentServers.filter((server) => server.invite !== closedInvite),
+      },
+    });
+    broadcastToRenderer(IPC_EVENT.disconnected, reason);
+    return;
+  }
 
   const autoReconnect = loadSettings().app.autoReconnect;
   rememberSession(true, reason);
@@ -326,7 +334,7 @@ async function leaveSession(): Promise<void> {
   await disposeSession();
 }
 
-/** Reentra pelo código guardado — o mesmo que o host mantém válido. */
+/** Reentra pelo código guardado enquanto aquela sala estiver ativa. */
 function rejoin(invite: string, username: string): Promise<ActionResult<JoinServerResult>> {
   const parsed = parseInvite(invite);
   if (!parsed) return Promise.resolve({ ok: false, error: 'o convite guardado não vale mais' });
@@ -363,6 +371,10 @@ export function registerIpcHandlers(): void {
   );
   ipcMain.handle(IPC.forgetLastSession, () => forgetLastSession());
   ipcMain.handle(IPC.sendChat, (_event, payload: ChatPayload) => sendChat(payload));
+  ipcMain.handle(IPC.notifyMutedSpeech, (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    return session && window && !window.isDestroyed() ? notifyMutedSpeech(window) : false;
+  });
   ipcMain.handle(IPC.sendSignal, (_event, payload: SignalPayload) => sendSignal(payload));
   ipcMain.handle(IPC.setScreenShare, (_event, active: boolean) => setScreenShare(active));
   ipcMain.handle(IPC.getScreenSources, () => getScreenSources());
@@ -370,6 +382,7 @@ export function registerIpcHandlers(): void {
     selectScreenSource(sourceId),
   );
   ipcMain.handle(IPC.checkUpdate, () => checkForUpdates());
+  ipcMain.handle(IPC.getUpdateStatus, () => getUpdateStatus());
   ipcMain.handle(IPC.installUpdate, () => installUpdate());
 
   ipcMain.handle(IPC.requestAttachment, (_event, messageId: string) =>
@@ -381,16 +394,19 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC.getSettings, () => loadSettings());
   ipcMain.handle(IPC.updateSettings, (_event, patch: SettingsPatch) => {
+    const wasCheckingForUpdates = loadSettings().app.checkUpdates;
     const settings = updateSettings(patch);
     // Atalho mudou? precisa reprogramar o registro global na hora.
     if (patch.shortcuts || patch.audio?.pttReleaseDelay !== undefined) {
       registerShortcuts(settings);
     }
+    if (!wasCheckingForUpdates && settings.app.checkUpdates) checkForUpdatesInBackground();
     return settings;
   });
   ipcMain.handle(IPC.resetSettings, () => {
     const settings = resetSettings();
     registerShortcuts(settings);
+    checkForUpdatesInBackground();
     return settings;
   });
   ipcMain.handle(IPC.testShortcut, (_event, accelerator: string) =>
@@ -433,21 +449,20 @@ async function createServer(
   forgetPlan();
   await disposeSession();
 
-  const result = await startHostSession(options, generateToken());
+  const result = await startHostSession(options);
   if (result.ok) rememberSession(true, 'o app fechou no meio da conversa');
   return result;
 }
 
-/**
- * Sobe o servidor. O token vem de fora porque, na volta depois de uma queda,
- * ele precisa ser o *mesmo de antes*: é isso que mantém válido o convite que os
- * convidados já têm na mão.
- */
-async function startHostSession(
-  options: CreateServerOptions,
-  token: string,
-): Promise<ActionResult<CreateServerResult>> {
+/** Toda abertura do servidor gera um convite próprio, inclusive pelo cartão de voltar. */
+async function startHostSession(options: CreateServerOptions): Promise<ActionResult<CreateServerResult>> {
+  const token = options.useDomain ? createRelayKey() : generateToken();
   const chat = loadSettings().chat;
+  let relay: DomainHostRelay | undefined;
+  const features = () => ({
+    ...currentFeatures(),
+    ...(relay?.iceServers.length ? { managedIce: relay.iceServers } : {}),
+  });
 
   // Abre (ou cria) a conversa antes do servidor subir: quem entrar já encontra
   // o histórico pronto para ser enviado.
@@ -473,7 +488,7 @@ async function startHostSession(
     persist: (message) => (loadSettings().chat.saveHistory ? appendMessage(message) : message),
     history: () => recentMessages(loadSettings().chat.historyOnJoin),
     attachment: (messageId) => attachmentDataUrl(messageId),
-  }, () => loadSettings().security.approval, currentFeatures);
+  }, () => loadSettings().security.approval, features);
 
   try {
     await host.start(options.port);
@@ -482,17 +497,32 @@ async function startHostSession(
     return { ok: false, error: describePortError(error, options.port) };
   }
 
-  session = { role: 'host', host };
+  if (options.useDomain) {
+    try {
+      relay = await DomainHostRelay.create(createRelayKey(), token, options.port, (online) => {
+        if (session?.host !== host || !relay) return;
+        broadcastToRenderer(IPC_EVENT.connection, domainConnection(relay.room, token, online));
+        if (online) broadcastToRenderer(IPC_EVENT.managedIce, relay.iceServers);
+      });
+      await relay.connect();
+    } catch (error) {
+      await relay?.stop();
+      await host.stop();
+      closeConversation();
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  session = { role: 'host', host, relay };
   generation += 1;
   startRetentionTimer();
 
   const localIp = resolveLocalIp() ?? '127.0.0.1';
   plan = {
     role: 'host',
-    label: `${localIp}:${options.port}`,
+    label: relay ? DOMAIN_RELAY_HOST : `${localIp}:${options.port}`,
     username: options.username,
     port: options.port,
-    token,
     conversationId: currentConversationId() ?? options.conversationId,
   };
 
@@ -505,7 +535,7 @@ async function startHostSession(
   // A sala abre na hora com o link de rede local, que já basta para o caso mais
   // comum. UPnP e IP público levam segundos e chegam depois, por evento — antes
   // isso segurava a tela por até 8s à toa.
-  void resolveNetworkInBackground(host, options.port, token);
+  if (!relay) void resolveNetworkInBackground(host, options.port, token);
 
   return {
     ok: true,
@@ -514,15 +544,26 @@ async function startHostSession(
       port: options.port,
       token,
       participants: host.getParticipants(),
-      inviteCode: null,
-      inviteUrl: null,
+      ...(relay ? domainConnection(relay.room, token, true) : {
+        inviteCode: null,
+        inviteUrl: null,
+        publicIp: null,
+        portStatus: 'checking' as const,
+      }),
       localInviteCode: buildInviteCode({ host: localIp, port: options.port, token }),
-      publicIp: null,
       localIp,
-      // Ainda estamos falando com o roteador; a resposta chega por evento.
-      portStatus: 'checking',
-      features: currentFeatures(),
+      features: features(),
     },
+  };
+}
+
+function domainConnection(room: string, token: string, online: boolean): ConnectionUpdate {
+  const invite = { host: DOMAIN_RELAY_HOST, port: 443, secure: true, relayRoom: room, token };
+  return {
+    inviteCode: buildInviteCode(invite),
+    inviteUrl: buildInviteUrl(invite),
+    publicIp: null,
+    portStatus: online ? 'domain' : 'domain-offline',
   };
 }
 
@@ -733,7 +774,7 @@ async function startGuestSession(
           break;
       }
     },
-    onClosed: (reason) => handleDrop(reason, mine),
+    onClosed: (reason, ended) => handleDrop(reason, mine, ended),
     onError: (detail) => broadcastToRenderer(IPC_EVENT.error, detail),
   });
 
@@ -753,7 +794,11 @@ async function startGuestSession(
   const joined: Extract<ServerMessage, { type: 'join:accepted' }> = accepted;
   const { selfId, participants, screenSharerIds } = joined;
   // Host de versão antiga não anuncia nada: sala em estrela, sem cifra.
-  const features: RoomFeatures = joined.features ?? { mesh: false, approval: false };
+  const features: RoomFeatures = {
+    mesh: joined.features?.mesh === true,
+    approval: joined.features?.approval === true,
+    ...(invite.relayRoom ? { managedIce: parseManagedIceServers(joined.features?.managedIce) } : {}),
+  };
   return {
     ok: true,
     // Blindagem: um campo faltando aqui vira exceção no React e tela preta.
@@ -875,10 +920,10 @@ export async function disposeSession(): Promise<void> {
   if (!current) return;
 
   if (current.role === 'host') {
-    await current.host?.stop();
+    await Promise.all([current.relay?.stop(), current.host?.stop()]);
     stopRetentionTimer();
     closeConversation();
-    await Promise.all([unmapPort(), stopTunnel()]);
+    if (!current.relay) await Promise.all([unmapPort(), stopTunnel()]);
   } else {
     current.guest?.disconnect();
   }

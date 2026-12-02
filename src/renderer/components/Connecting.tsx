@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { DOMAIN_RELAY_HOST } from '@shared/domainRelay';
 import { Logo } from './Logo';
 import { useSession } from '../state/store';
 
@@ -10,11 +11,16 @@ import { useSession } from '../state/store';
  * pessoa clica de novo. Os passos mostram que algo está acontecendo, mesmo que
  * não sejam medições precisas.
  */
-export function Connecting({ mode }: { mode: 'create' | 'join' }) {
-  const steps =
-    mode === 'create'
-      ? ['Subindo o servidor', 'Descobrindo seu endereço', 'Preparando a sala']
-      : ['Procurando o host', 'Conferindo o convite', 'Entrando na sala'];
+export type ConnectionMode = 'create' | 'join' | 'domain';
+
+const stepsByMode: Record<ConnectionMode, string[]> = {
+  create: ['Subindo o servidor', 'Descobrindo seu endereço', 'Preparando a sala'],
+  join: ['Procurando o host', 'Conferindo o convite', 'Entrando na sala'],
+  domain: ['Subindo o servidor', `Conectando a ${DOMAIN_RELAY_HOST}`, 'Preparando o convite'],
+};
+
+export function Connecting({ mode }: { mode: ConnectionMode }) {
+  const steps = stepsByMode[mode];
 
   const [step, setStep] = useState(0);
   // Sala com aprovação manual: a espera deixa de ser técnica e vira humana.
@@ -29,10 +35,9 @@ export function Connecting({ mode }: { mode: 'create' | 'join' }) {
   }, [step, steps.length]);
 
   return (
-    <div className="scrim flex-col gap-8">
-      <div className="relative">
-        <div className="absolute inset-0 -z-10 animate-breathe rounded-full bg-accent/25 blur-3xl" />
-        <Logo size={72} animated />
+    <div className="scrim flex-col gap-7">
+      <div className="brand-mark h-20 w-20">
+        <Logo size={54} />
       </div>
 
       <div className="flex flex-col gap-2.5">

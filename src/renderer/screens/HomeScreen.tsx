@@ -1,17 +1,22 @@
 import { useEffect, useState } from 'react';
 import { useSession } from '../state/store';
 import { APP_NAME, DEFAULT_PORT, MAX_USERNAME_LENGTH } from '@shared/constants';
+import { DOMAIN_RELAY_HOST } from '@shared/domainRelay';
 import { useSettings } from '../state/settings';
 import type { ConversationSummary } from '@shared/ipc';
 import { inviteLabel, parseInvite } from '@shared/inviteLink';
 import { Logo } from '../components/Logo';
 import { Dropdown } from '../components/Dropdown';
 import { Icon } from '../components/Icons';
-import { Connecting } from '../components/Connecting';
+import { Connecting, type ConnectionMode } from '../components/Connecting';
 import { ResumeCard } from '../components/ResumeCard';
 import { applyRoomFeatures } from '../webrtc/runtime';
 
-export function HomeScreen({ prepareRoom }: { prepareRoom(): Promise<void> }) {
+export function HomeScreen({ prepareRoom, incomingInvite, onInviteShown }: {
+  prepareRoom(): Promise<void>;
+  incomingInvite: string | null;
+  onInviteShown(): void;
+}) {
   const startHost = useSession((s) => s.startHost);
   const startGuest = useSession((s) => s.startGuest);
   const setError = useSession((s) => s.setError);
@@ -25,13 +30,21 @@ export function HomeScreen({ prepareRoom }: { prepareRoom(): Promise<void> }) {
   const saveSettings = useSettings((s) => s.save);
 
   const [mode, setMode] = useState<'create' | 'join'>('create');
-  const [connectingMode, setConnectingMode] = useState<'create' | 'join'>('create');
+  const [connectingMode, setConnectingMode] = useState<ConnectionMode>('create');
   const [name, setName] = useState(settings.app.username);
   const [port, setPort] = useState(String(settings.network.defaultPort || DEFAULT_PORT));
+  const [useDomain, setUseDomain] = useState(false);
   const [invite, setInvite] = useState('');
   const [advanced, setAdvanced] = useState(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [conversationId, setConversationId] = useState('');
+
+  useEffect(() => {
+    if (!incomingInvite) return;
+    setInvite(incomingInvite);
+    setMode('join');
+    onInviteShown();
+  }, [incomingInvite, onInviteShown]);
 
   useEffect(() => {
     if (!settingsLoaded) return;
@@ -69,10 +82,11 @@ export function HomeScreen({ prepareRoom }: { prepareRoom(): Promise<void> }) {
   }
 
   function createServer() {
-    return connect('create', async () => {
+    return connect(useDomain ? 'domain' : 'create', async () => {
       const result = await window.only.createServer({
         username: name.trim(),
         port: Number(port) || DEFAULT_PORT,
+        useDomain,
         ...(conversationId ? { conversationId } : {}),
       });
       if (!result.ok) return setError(result.error);
@@ -99,13 +113,14 @@ export function HomeScreen({ prepareRoom }: { prepareRoom(): Promise<void> }) {
   }
 
   function reconnect(role: 'host' | 'guest') {
-    return connect(role === 'host' ? 'create' : 'join', async () => {
+    const mode = role === 'guest' ? 'join' : settings.app.lastSession?.label === DOMAIN_RELAY_HOST ? 'domain' : 'create';
+    return connect(mode, async () => {
       const result = await window.only.reconnectNow();
       if (!result.ok) setError(result.error);
     });
   }
 
-  async function connect(mode: 'create' | 'join', perform: () => Promise<void>) {
+  async function connect(mode: ConnectionMode, perform: () => Promise<void>) {
     if (useSession.getState().busy) return;
     setConnectingMode(mode);
     setBusy(true);
@@ -127,180 +142,202 @@ export function HomeScreen({ prepareRoom }: { prepareRoom(): Promise<void> }) {
   const recent = settings.app.recentServers;
 
   return (
-    <div className="relative flex h-full flex-col items-center overflow-y-auto p-8 [justify-content:safe_center] [&>*]:shrink-0">
-      <Backdrop />
+    <div className="home-background relative h-full overflow-y-auto">
       {busy && <Connecting mode={connectingMode} />}
 
-      <button
-        className="btn-ghost absolute right-6 top-6 gap-2 px-3 py-1.5 text-xs"
-        onClick={() => setSettingsOpen(true)}
-      >
-        <Icon.settings size={14} />
-        Configurações
-      </button>
-
-      <header className="z-10 flex animate-fade-up flex-col items-center text-center">
-        <div className="relative mb-4">
-          <div className="absolute inset-0 -z-10 rounded-full bg-accent/25 blur-2xl" />
-          <Logo size={60} />
-        </div>
-        <h1 className="bg-gradient-to-b from-white to-slate-400 bg-clip-text text-5xl font-semibold tracking-tight text-transparent">
-          {APP_NAME}
-        </h1>
-        <p className="mt-2 max-w-sm text-sm text-slate-500">
-          Conversa direta entre amigos. Sem servidor no meio: alguém abre, os outros entram.
-        </p>
-      </header>
-
-      {lastError && (
-        <p className="z-10 mt-6 max-w-xl animate-pop-in rounded-lg bg-red-950/70 px-4 py-2 text-center text-sm text-red-300 ring-1 ring-red-900/80">
-          {lastError}
-        </p>
-      )}
-
-      <ResumeCard busy={busy} onReconnect={reconnect} />
-
-      <div className="z-10 mt-8 w-full max-w-md animate-fade-up [animation-delay:80ms]">
-        {/* O nome vale para os dois caminhos, então fica fora das abas. */}
-        <label className="mb-1.5 block text-[11px] uppercase tracking-wider text-slate-500">
-          Seu nome
-        </label>
-        <input
-          className="field mb-5"
-          value={name}
-          maxLength={MAX_USERNAME_LENGTH}
-          placeholder="como os outros vão te ver"
-          onChange={(event) => setName(event.target.value)}
-        />
-
-        <div className="mb-5 flex gap-1 rounded-xl bg-ink-950/60 p-1 ring-1 ring-ink-700">
-          <Tab active={mode === 'create'} onClick={() => setMode('create')}>
-            <Icon.plus size={14} />
-            Criar servidor
-          </Tab>
-          <Tab active={mode === 'join'} onClick={() => setMode('join')}>
-            <Icon.enter size={14} />
-            Entrar
-          </Tab>
+      <div className="mx-auto flex min-h-full max-w-[74rem] flex-col px-6 lg:px-10">
+        <div className="flex justify-end pt-4 [@media(max-height:670px)]:pt-3">
+          <button className="btn-ghost gap-2 px-3 text-xs" onClick={() => setSettingsOpen(true)}>
+            <Icon.settings size={15} />
+            Configurações
+          </button>
         </div>
 
-        {mode === 'create' ? (
-          <div key="create" className="flex animate-fade-in flex-col gap-4">
-            <p className="text-xs leading-relaxed text-slate-500">
-              Seu PC vira o ponto de encontro. Ele precisa ficar aberto enquanto durar a
-              conversa — o app continua na bandeja se você fechar a janela.
-            </p>
-
-            {conversations.length > 0 && (
-              <div>
-                <label className="mb-1.5 block text-[11px] uppercase tracking-wider text-slate-500">
-                  Continuar conversa
-                </label>
-                <Dropdown
-                  className="w-full"
-                  value={conversationId}
-                  onChange={setConversationId}
-                  options={[
-                    { value: '', label: 'Nova conversa', hint: 'começa do zero' },
-                    ...conversations.map((conversation) => ({
-                      value: conversation.id,
-                      label: conversation.name,
-                      hint: `${conversation.messageCount} mensagens`,
-                    })),
-                  ]}
-                />
+        <main className="grid flex-1 content-center gap-4 py-4 md:grid-cols-2 lg:gap-6 lg:pb-10 [@media(max-height:670px)]:py-3">
+          <div className="flex min-w-0 flex-col gap-3">
+            <header className="home-hero relative isolate flex min-h-[16rem] flex-1 flex-col justify-center overflow-hidden rounded-3xl border border-ink-600 px-7 py-6 lg:px-9">
+              <div className="home-orbits" aria-hidden="true" />
+              <div className="relative">
+                <div className="mb-5 flex items-center gap-3 text-base font-semibold text-white">
+                  <span className="brand-mark h-10 w-10 rounded-xl"><Logo size={27} /></span>
+                  {APP_NAME}
+                </div>
+                <h1 className="max-w-[13ch] text-[clamp(2.2rem,4.2vw,3.6rem)] font-semibold leading-[1.04] tracking-[-.045em] text-white">
+                  Voz, chat e tela em um só lugar.
+                </h1>
+                <p className="mt-5 flex items-center gap-2 text-sm text-slate-300">
+                  <Icon.shield size={16} className="shrink-0 text-accent" />
+                  Voz e tela protegidas pelo WebRTC
+                </p>
               </div>
-            )}
-
-            <Advanced open={advanced} onToggle={() => setAdvanced((current) => !current)}>
-              <label className="mb-1.5 block text-[11px] uppercase tracking-wider text-slate-500">
-                Porta
-              </label>
-              <input
-                className="field"
-                value={port}
-                inputMode="numeric"
-                onChange={(event) =>
-                  setPort(event.target.value.replace(/[^0-9]/g, '').slice(0, 5))
-                }
-              />
-              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600">
-                Só mexa aqui se a {DEFAULT_PORT} já estiver ocupada por outro programa. É esta
-                porta que o app tenta abrir sozinho no seu roteador.
-              </p>
-            </Advanced>
-
-            <button className="btn-primary w-full" disabled={!canCreate} onClick={createServer}>
-              {busy ? 'Abrindo…' : 'Criar servidor'}
-            </button>
+            </header>
+            <ResumeCard busy={busy} onReconnect={reconnect} />
           </div>
-        ) : (
-          <div key="join" className="flex animate-fade-in flex-col gap-4">
-            <div>
-              <label className="mb-1.5 block text-[11px] uppercase tracking-wider text-slate-500">
-                Link ou código
-              </label>
-              <div className="flex gap-2">
-                <input
-                  className="field flex-1 font-mono text-xs"
-                  value={invite}
-                  placeholder="203.0.113.5:51820#Xk29Ab3F"
-                  onChange={(event) => setInvite(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && canJoin) void joinServer();
-                  }}
-                />
+
+          <section aria-labelledby="connect-title" className="home-form rounded-3xl border border-ink-600 bg-ink-800 p-5 lg:p-7 [@media(max-height:670px)]:p-4">
+            <h2 id="connect-title" className="text-[1.65rem] font-semibold leading-tight tracking-tight text-white">
+              Acesse um servidor
+            </h2>
+            <div className="mb-4 mt-4 flex gap-1 rounded-xl border border-ink-700 bg-ink-950 p-1 [@media(max-height:670px)]:my-3" aria-label="Ações do servidor" role="group">
+              <Tab active={mode === 'create'} onClick={() => setMode('create')}>
+                <Icon.plus size={16} />
+                Criar servidor
+              </Tab>
+              <Tab active={mode === 'join'} onClick={() => setMode('join')}>
+                <Icon.enter size={16} />
+                Entrar
+              </Tab>
+            </div>
+            {lastError && (
+              <p role="alert" className="mb-4 rounded-lg border border-red-800/60 bg-red-950/50 px-3 py-2 text-sm text-red-200">
+                {lastError}
+              </p>
+            )}
+            <label htmlFor="only-username" className="mb-2 block text-sm font-medium text-slate-200">
+              Seu nome
+            </label>
+            <input
+              className="field mb-4"
+              id="only-username"
+              value={name}
+              maxLength={MAX_USERNAME_LENGTH}
+              placeholder="como os outros vão te ver"
+              onChange={(event) => setName(event.target.value)}
+            />
+
+            {mode === 'create' ? (
+              <div key="create" className="flex flex-col gap-3">
+                <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-ink-600 bg-ink-900 p-3 transition-colors hover:border-accent/50 has-[:checked]:border-accent/60 has-[:checked]:bg-accent-soft">
+                  <span className="surface-icon h-9 w-9"><Icon.globe size={17} /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-slate-100">Usar {DOMAIN_RELAY_HOST}</span>
+                    <span className="mt-0.5 block text-xs leading-relaxed text-slate-400">
+                      Convite pela internet sem configurar o roteador.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 shrink-0 accent-accent"
+                    checked={useDomain}
+                    onChange={(event) => setUseDomain(event.target.checked)}
+                  />
+                </label>
+
+                {conversations.length > 0 && (
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium text-slate-300">
+                      Continuar conversa
+                    </p>
+                    <Dropdown
+                      className="w-full"
+                      value={conversationId}
+                      onChange={setConversationId}
+                      options={[
+                        { value: '', label: 'Nova conversa', hint: 'começa do zero' },
+                        ...conversations.map((conversation) => ({
+                          value: conversation.id,
+                          label: conversation.name,
+                          hint: `${conversation.messageCount} mensagens`,
+                        })),
+                      ]}
+                    />
+                  </div>
+                )}
+
+                <Advanced open={advanced} onToggle={() => setAdvanced((current) => !current)}>
+                  <label htmlFor="only-port" className="mb-1.5 block text-xs font-medium text-slate-300">
+                    Porta
+                  </label>
+                  <input
+                    id="only-port"
+                    className="field"
+                    value={port}
+                    inputMode="numeric"
+                    onChange={(event) =>
+                      setPort(event.target.value.replace(/[^0-9]/g, '').slice(0, 5))
+                    }
+                  />
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                    Só mexa aqui se a {DEFAULT_PORT} já estiver ocupada por outro programa.
+                    {useDomain
+                      ? ' O convite do domínio funciona pela porta HTTPS padrão.'
+                      : ' O app tenta abrir esta porta no roteador.'}
+                  </p>
+                </Advanced>
+
+                <button className="btn-primary min-h-11 w-full" disabled={!canCreate} onClick={createServer}>
+                  <Icon.plus size={17} />
+                  {busy ? 'Abrindo…' : 'Criar servidor'}
+                </button>
+                <p className="text-center text-xs leading-relaxed text-slate-400">
+                  Mantenha o Only aberto ou na bandeja enquanto hospeda.
+                </p>
+              </div>
+            ) : (
+              <div key="join" className="flex flex-col gap-4">
+                <div>
+                  <label htmlFor="only-invite" className="mb-2 block text-sm font-medium text-slate-200">
+                    Link ou código
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      className="field flex-1 font-mono text-xs"
+                      id="only-invite"
+                      value={invite}
+                      placeholder="Cole o convite que você recebeu"
+                      onChange={(event) => setInvite(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && canJoin) void joinServer();
+                      }}
+                    />
+                    <button
+                      className="btn-ghost px-3"
+                      title="Colar da área de transferência"
+                      onClick={async () => setInvite((await navigator.clipboard.readText()).trim())}
+                    >
+                      <Icon.copy size={15} />
+                    </button>
+                  </div>
+                </div>
+
+                {recent.length > 0 && (
+                  <div>
+                    <p className="mb-1.5 text-[11px] uppercase tracking-wider text-slate-500">
+                      Voltar para
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {recent.map((server) => (
+                        <button
+                          key={server.invite}
+                          className="group flex items-center gap-2 rounded-lg bg-ink-800 px-3 py-1.5 text-xs text-slate-300 ring-1 ring-ink-600 transition-all hover:bg-ink-700 hover:ring-accent"
+                          disabled={!named || busy}
+                          onClick={() => void joinServer(server.invite)}
+                          title="Entrar de novo neste servidor"
+                        >
+                          <Icon.globe size={13} className="text-slate-500 group-hover:text-accent" />
+                          <span className="font-mono">{server.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <button
-                  className="btn-ghost px-3"
-                  title="Colar da área de transferência"
-                  onClick={async () => setInvite((await navigator.clipboard.readText()).trim())}
+                  className="btn-primary min-h-11 w-full"
+                  disabled={!canJoin}
+                  onClick={() => void joinServer()}
                 >
-                  <Icon.copy size={15} />
+                  <Icon.enter size={17} />
+                  {busy ? 'Conectando…' : 'Entrar no servidor'}
                 </button>
               </div>
-            </div>
-
-            {recent.length > 0 && (
-              <div>
-                <p className="mb-1.5 text-[11px] uppercase tracking-wider text-slate-500">
-                  Voltar para
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {recent.map((server) => (
-                    <button
-                      key={server.invite}
-                      className="group flex items-center gap-2 rounded-lg bg-ink-800 px-3 py-1.5 text-xs text-slate-300 ring-1 ring-ink-600 transition-all hover:bg-ink-700 hover:ring-accent"
-                      disabled={!named || busy}
-                      onClick={() => void joinServer(server.invite)}
-                      title="Entrar de novo neste servidor"
-                    >
-                      <Icon.globe size={13} className="text-slate-500 group-hover:text-accent" />
-                      <span className="font-mono">{server.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
             )}
-
-            <button
-              className="btn-primary w-full"
-              disabled={!canJoin}
-              onClick={() => void joinServer()}
-            >
-              {busy ? 'Conectando…' : 'Entrar no servidor'}
-            </button>
-          </div>
-        )}
+          </section>
+        </main>
       </div>
-
-      <p className="z-10 mt-8 flex items-center gap-1.5 text-[11px] text-slate-600">
-        <Icon.shield size={12} />
-        Voz e tela criptografadas ponta a ponta
-      </p>
     </div>
   );
 }
-
 function Tab({
   active,
   onClick,
@@ -313,8 +350,9 @@ function Tab({
   return (
     <button
       onClick={onClick}
-      className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm transition-all duration-200 ${
-        active ? 'bg-ink-700 text-white shadow-sm' : 'text-slate-500 hover:text-slate-300'
+      aria-pressed={active}
+      className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors ${
+        active ? 'bg-ink-700 font-semibold text-white ring-1 ring-inset ring-ink-600' : 'text-slate-400 hover:bg-ink-800 hover:text-slate-200'
       }`}
     >
       {children}
@@ -339,7 +377,8 @@ function Advanced({
     <div className="rounded-lg bg-ink-950/40 ring-1 ring-ink-700/70">
       <button
         onClick={onToggle}
-        className="flex w-full items-center gap-2 px-3 py-2 text-xs text-slate-500 transition-colors hover:text-slate-300"
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 px-3 py-2 text-xs text-slate-400 transition-colors hover:text-slate-200"
       >
         <Icon.chevron
           size={13}
@@ -348,16 +387,6 @@ function Advanced({
         Opções avançadas
       </button>
       {open && <div className="animate-slide-down px-3 pb-3">{children}</div>}
-    </div>
-  );
-}
-
-/** Manchas de cor que respiram atrás do conteúdo, para o fundo não ser chapado. */
-function Backdrop() {
-  return (
-    <div className="pointer-events-none absolute inset-0 overflow-hidden">
-      <div className="absolute -left-32 top-0 h-96 w-96 animate-breathe rounded-full bg-accent/10 blur-3xl" />
-      <div className="absolute -right-24 bottom-0 h-80 w-80 animate-breathe rounded-full bg-indigo-500/10 blur-3xl [animation-delay:1.2s]" />
     </div>
   );
 }

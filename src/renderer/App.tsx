@@ -3,12 +3,11 @@ import type { UpdateStatus } from '@shared/ipc';
 import { useSession } from './state/store';
 import { HomeScreen } from './screens/HomeScreen';
 import { UpdateBanner } from './components/UpdateBanner';
-import { UpdateScreen } from './components/UpdateScreen';
 import { ReconnectBanner } from './components/ReconnectBanner';
 import { Splash } from './components/Splash';
 import { TitleBar } from './components/TitleBar';
 import { initSettings, useSettings } from './state/settings';
-import { applyRuntimeSettings, applyRoomFeatures } from './webrtc/runtime';
+import { applyRuntimeSettings, applyRoomFeatures, applyManagedIce } from './webrtc/runtime';
 import { playCue } from './sounds';
 
 const SettingsScreen = lazy(() => import('./screens/SettingsScreen'));
@@ -33,6 +32,7 @@ export function App() {
   const setJoinRequests = useSession((s) => s.setJoinRequests);
   const setJoinPending = useSession((s) => s.setJoinPending);
   const [update, setUpdate] = useState<UpdateStatus>({ state: 'idle' });
+  const [incomingInvite, setIncomingInvite] = useState<string | null>(null);
   const receiveSettings = useSettings((s) => s.receive);
   const settingsOpen = useSettings((s) => s.open);
   const setSettingsOpen = useSettings((s) => s.setOpen);
@@ -48,8 +48,21 @@ export function App() {
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    const takePendingInvite = () => {
+      void window.only.takePendingInvite().then((invite) => {
+        if (invite) setIncomingInvite(invite);
+      }).catch(() => undefined);
+    };
+    const unsubscribe = window.only.onInviteActivated(takePendingInvite);
+    takePendingInvite();
+    return unsubscribe;
+  }, []);
+
   // Eventos do main valem para as duas telas — assinamos uma vez só.
   useEffect(() => {
+    let listening = true;
+    let receivedUpdateEvent = false;
     const unsubscribers = [
       window.only.onParticipants((next) => {
         announcePresence(next);
@@ -61,7 +74,10 @@ export function App() {
         addMessage(message);
       }),
       window.only.onScreenShare(setScreenSharers),
-      window.only.onDisconnected(endSession),
+      window.only.onDisconnected((reason) => {
+        applyManagedIce([]);
+        endSession(reason);
+      }),
       window.only.onReconnect((status) => {
         const { notifications } = useSettings.getState().settings;
         // A volta merece o mesmo aviso sonoro de quando alguém entra.
@@ -73,18 +89,28 @@ export function App() {
         applyReconnect(status);
       }),
       window.only.onError(setError),
-      window.only.onUpdate(setUpdate),
+      window.only.onUpdate((status) => {
+        receivedUpdateEvent = true;
+        setUpdate(status);
+      }),
       window.only.onJoinRequests(setJoinRequests),
       // Enquanto o host não decide, a tela de conexão explica a demora.
       window.only.onJoinPending(setJoinPending),
       window.only.onConnection(applyConnectionUpdate),
+      window.only.onManagedIce(applyManagedIce),
       window.only.onSettings(receiveSettings),
       window.only.onHistory(setHistory),
       window.only.onAttachment(({ messageId, dataUrl }) =>
         setAttachmentData(messageId, dataUrl),
       ),
     ];
-    return () => unsubscribers.forEach((off) => off());
+    void window.only.getUpdateStatus().then((status) => {
+      if (listening && !receivedUpdateEvent) setUpdate(status);
+    }).catch(() => undefined);
+    return () => {
+      listening = false;
+      unsubscribers.forEach((off) => off());
+    };
   }, [
     setParticipants,
     addMessage,
@@ -104,18 +130,22 @@ export function App() {
     <div className="flex h-full flex-col">
       <Splash ready={settingsLoaded} />
       <TitleBar />
-      {/* Fora da sala a atualização merece a tela toda; dentro dela, só o canto. */}
-      {role === null && <UpdateScreen status={update} />}
       <UpdateBanner status={update} />
       <ReconnectBanner />
-      <div className="min-h-0 flex-1">
-        {role === null ? <HomeScreen prepareRoom={prepareRoom} /> : ServerScreen && <ServerScreen />}
+      <div className="relative min-h-0 flex-1">
+        {role === null ? (
+          <HomeScreen
+            prepareRoom={prepareRoom}
+            incomingInvite={incomingInvite}
+            onInviteShown={() => setIncomingInvite(null)}
+          />
+        ) : ServerScreen && <ServerScreen />}
+        {settingsOpen && (
+          <Suspense>
+            <SettingsScreen update={update} onClose={() => setSettingsOpen(false)} />
+          </Suspense>
+        )}
       </div>
-      {settingsOpen && (
-        <Suspense>
-          <SettingsScreen onClose={() => setSettingsOpen(false)} />
-        </Suspense>
-      )}
     </div>
   );
 }

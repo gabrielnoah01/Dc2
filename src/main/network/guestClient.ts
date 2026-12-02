@@ -9,14 +9,17 @@ import {
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
   PROTOCOL_VERSION,
+  ROOM_ENDED_CLOSE_CODE,
 } from '../../shared/constants';
 import { inviteAddress, type InviteInfo } from '../../shared/inviteLink';
+import { DOMAIN_RELAY_HOST, RELAY_MAX_PAYLOAD } from '../../shared/domainRelay';
+import { domainSocketUrl } from './domainRelay';
 
 export interface GuestEvents {
   onMessage(message: ServerMessage): void;
   /** O host usa aprovação manual: ainda não entramos, mas também não caímos. */
   onPending(reason: string): void;
-  onClosed(reason: string): void;
+  onClosed(reason: string, ended: boolean): void;
   onError(detail: string): void;
 }
 
@@ -41,8 +44,15 @@ export class GuestClient {
   connect(invite: InviteInfo, username: string): Promise<void> {
     const { token } = invite;
     return new Promise((resolve, reject) => {
-      const address = inviteAddress(invite);
-      const socket = new WebSocket(address, { handshakeTimeout: 8000 });
+      const address = invite.relayRoom ? domainSocketUrl(invite.relayRoom, 'guest') : inviteAddress(invite);
+      const socket = new WebSocket(address, {
+        handshakeTimeout: 8000,
+        ...(invite.relayRoom ? {
+          headers: { Authorization: `Bearer ${token}` },
+          maxPayload: RELAY_MAX_PAYLOAD,
+          perMessageDeflate: false,
+        } : {}),
+      });
       this.socket = socket;
       this.closedByUser = false;
 
@@ -57,9 +67,12 @@ export class GuestClient {
       // em vez de acionar a reconexão.
       this.lastSeen = Date.now();
       this.watchdog = setInterval(() => {
-        if (Date.now() - this.lastSeen <= HEARTBEAT_TIMEOUT_MS) return;
-        this.stopWatchdog();
-        socket.terminate();
+        if (Date.now() - this.lastSeen > HEARTBEAT_TIMEOUT_MS) {
+          this.stopWatchdog();
+          socket.terminate();
+        } else if (invite.relayRoom && socket.readyState === WebSocket.OPEN) {
+          socket.ping();
+        }
       }, HEARTBEAT_INTERVAL_MS);
 
       socket.on('ping', () => {
@@ -123,7 +136,7 @@ export class GuestClient {
       socket.on('error', (error) => {
         if (!settled) {
           settled = true;
-          reject(new Error(describeConnectionError(error)));
+          reject(new Error(describeConnectionError(error, !!invite.relayRoom)));
           return;
         }
         this.events.onError(error.message);
@@ -138,7 +151,7 @@ export class GuestClient {
           reject(new Error(reason));
           return;
         }
-        if (!this.closedByUser) this.events.onClosed(reason);
+        if (!this.closedByUser) this.events.onClosed(reason, code === ROOM_ENDED_CLOSE_CODE);
       });
     });
   }
@@ -194,8 +207,14 @@ function describeClose(code: number, reason: string, wasConnected: boolean): str
   }
 }
 
-function describeConnectionError(error: Error): string {
+function describeConnectionError(error: Error, domain: boolean): string {
   const message = error.message;
+  if (domain) {
+    if (message.includes('403')) return `o convite de ${DOMAIN_RELAY_HOST} é inválido`;
+    if (message.includes('404')) return 'a sala não está aberta. Se o anfitrião a reabriu, peça o novo convite';
+    if (message.includes('429')) return 'a sala está cheia ou houve muitas tentativas. Tente novamente mais tarde';
+    return `não foi possível acessar a sala em ${DOMAIN_RELAY_HOST}`;
+  }
   if (message.includes('ECONNREFUSED')) {
     return 'servidor não respondeu — confirme se o host está com o app aberto e a porta liberada';
   }

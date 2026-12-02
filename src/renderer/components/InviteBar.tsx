@@ -24,10 +24,11 @@ export function InviteBar({ connection }: { connection: HostConnectionInfo }) {
   // Vale para os dois caminhos de fora: porta aberta no roteador ou ponte.
   const internetWorks =
     connection.inviteCode !== null &&
-    (connection.portStatus === 'mapped' || connection.portStatus === 'tunnel');
+    (connection.portStatus === 'mapped' || connection.portStatus === 'tunnel' || connection.portStatus === 'domain');
+  const domain = connection.portStatus === 'domain' || connection.portStatus === 'domain-offline';
 
   return (
-    <header className="flex animate-slide-down flex-col gap-2 border-b border-ink-700/70 bg-ink-800/70 px-4 py-2 text-sm backdrop-blur-sm">
+    <div className="flex min-w-0 flex-1 flex-col gap-2 border-l border-ink-700 pl-4 lg:pl-6" aria-label="Convites" role="group">
       <div className="flex flex-wrap items-center gap-2">
         <CodeChip
           icon={<Icon.wifi size={13} />}
@@ -41,7 +42,7 @@ export function InviteBar({ connection }: { connection: HostConnectionInfo }) {
         {connection.inviteCode && (
           <CodeChip
             icon={<Icon.globe size={13} />}
-            label="Internet"
+            label={domain ? 'Domínio' : 'Internet'}
             code={connection.inviteCode}
             revealed={revealed}
             copied={copied === 'net'}
@@ -65,23 +66,31 @@ export function InviteBar({ connection }: { connection: HostConnectionInfo }) {
       </div>
 
       {connection.portStatus === 'checking' && (
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-slate-400">
           Falando com o roteador para abrir a porta {connection.port}… isso leva alguns
           segundos. O link de rede local já funciona.
         </p>
       )}
 
       {connection.portStatus === 'tunneling' && (
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-slate-400">
           A porta não abriu no roteador, então estou montando uma ponte de internet por fora
           dele… {connection.portMappingDetail} O link de rede local já funciona.
         </p>
       )}
 
       {connection.portStatus === 'tunnel' && (
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-slate-400">
           Sem mexer no roteador: o link de internet entra por uma ponte da Cloudflare. Voz e
           tela continuam indo direto de máquina para máquina.
+        </p>
+      )}
+
+      {domain && (
+        <p className={`text-xs ${internetWorks ? 'text-slate-400' : 'text-amber-300'}`}>
+          {internetWorks
+            ? 'Os convidados podem abrir o link no navegador ou colá-lo no Only.'
+            : 'Reconectando ao domínio. O convite de rede local continua funcionando.'}
         </p>
       )}
 
@@ -100,7 +109,7 @@ export function InviteBar({ connection }: { connection: HostConnectionInfo }) {
           porta {connection.port} TCP no roteador. O link de rede local funciona do mesmo jeito.
         </p>
       )}
-    </header>
+    </div>
   );
 }
 
@@ -123,17 +132,17 @@ function CodeChip({
 }) {
   return (
     <div
-      className={`flex items-center gap-2 rounded-lg bg-ink-950/70 py-1 pl-2.5 pr-1 ring-1 ring-ink-600 ${
+      className={`flex min-w-0 max-w-full items-center gap-2 rounded-lg bg-ink-950/70 py-1 pl-2.5 pr-1 ring-1 ring-ink-600 ${
         disabled ? 'opacity-50' : ''
       }`}
     >
-      <span className="flex items-center gap-1.5 text-xs text-slate-500">
+      <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-slate-300">
         {icon}
         {label}
       </span>
 
       <code
-        className={`font-mono text-xs ${revealed ? 'text-slate-200' : 'select-none text-slate-600'}`}
+        className={`max-w-[28rem] truncate font-mono text-xs ${revealed ? 'text-slate-200' : 'select-none text-slate-600'}`}
         // Escondido, mostramos pontos do tamanho aproximado do código, para a
         // barra não pular de largura quando o usuário revela.
         title={revealed ? code : 'código escondido'}
@@ -148,6 +157,7 @@ function CodeChip({
         onClick={onCopy}
         disabled={disabled}
         title="Copiar (funciona mesmo escondido)"
+        aria-label={`Copiar convite: ${label}`}
       >
         {copied ? <Icon.check size={14} /> : <Icon.copy size={14} />}
       </button>
@@ -156,6 +166,12 @@ function CodeChip({
 }
 
 function PortStatusLabel({ connection }: { connection: HostConnectionInfo }) {
+  if (connection.portStatus === 'domain' || connection.portStatus === 'domain-offline') {
+    return connection.portStatus === 'domain'
+      ? <span className="ml-auto text-xs text-speak">domínio conectado</span>
+      : <span className="ml-auto text-xs text-amber-300">domínio indisponível</span>;
+  }
+
   if (connection.portStatus === 'checking' || connection.portStatus === 'tunneling') {
     return (
       <span className="ml-auto flex items-center gap-1.5 text-xs text-slate-500">

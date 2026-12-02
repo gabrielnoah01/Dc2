@@ -15,25 +15,18 @@ export const ParticipantList = memo(function ParticipantList({ participants, sel
   const sharing = new Set(screenSharerIds);
   const [openFor, setOpenFor] = useState<string | null>(null);
   const peers = useSettings((s) => s.settings.peers);
-  const setSettingsOpen = useSettings((s) => s.setOpen);
 
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-ink-700/70 bg-ink-800/60 backdrop-blur-sm">
-      <div className="flex items-center gap-2 px-4 py-3">
-        <h2 className="flex items-center gap-2 text-xs uppercase tracking-wide text-slate-500">
-          <Icon.users size={13} />
-          Conectados — {participants.length}
+    <aside className="room-panel flex w-52 shrink-0 flex-col lg:w-60">
+      <div className="flex shrink-0 items-center gap-2 border-b border-ink-700 px-4 py-3">
+        <h2 className="flex min-w-0 items-center gap-2.5 text-sm font-semibold text-slate-100">
+          <Icon.users size={17} className="text-accent" />
+          Pessoas
         </h2>
-        <button
-          className="ml-auto text-slate-500 transition-colors hover:text-slate-200"
-          onClick={() => setSettingsOpen(true)}
-          title="Configurações"
-        >
-          <Icon.settings size={14} />
-        </button>
+        <span className="ml-auto rounded-md bg-ink-700 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-300">{participants.length}</span>
       </div>
 
-      <ul className="flex-1 overflow-y-auto px-2 pb-2">
+      <ul className="flex-1 space-y-1 overflow-y-auto p-2">
         {participants.map((participant) => {
           const isSelf = participant.id === selfId;
           const peer = peers[participant.username];
@@ -45,29 +38,31 @@ export const ParticipantList = memo(function ParticipantList({ participants, sel
               <button
                 onClick={() => setOpenFor((current) => (current === participant.id ? null : participant.id))}
                 disabled={isSelf}
-                className="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-ink-700/70 disabled:hover:bg-transparent"
+                className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors duration-150 ${
+                  isSelf ? 'bg-ink-800' : 'hover:bg-ink-700/70'
+                }`}
                 title={isSelf ? '' : 'clique para ajustar volume ou silenciar (só para você)'}
               >
                 <span
-                  className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-b from-ink-500 to-ink-600 text-sm font-medium ring-2 transition-all duration-200 ${
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-semibold ring-1 ring-inset ${
                     isSpeaking
-                      ? 'animate-ring-pulse scale-105 ring-speak'
-                      : 'ring-transparent'
+                      ? 'bg-emerald-950 text-speak ring-speak'
+                      : 'bg-ink-700 text-accent ring-ink-600'
                   }`}
                 >
                   {participant.username.slice(0, 1).toUpperCase()}
                 </span>
                 <span
-                  className={`min-w-0 flex-1 truncate text-sm ${
-                    isMuted ? 'text-slate-500 line-through' : ''
+                  className={`min-w-0 flex-1 ${
+                    isMuted ? 'text-slate-400 line-through' : 'text-slate-100'
                   }`}
                 >
-                  {participant.username}
-                  {isSelf && <span className="text-slate-500"> (você)</span>}
+                  <span className="block truncate text-sm font-medium">{participant.username}</span>
+                  {isSelf && <span className="block text-xs text-slate-400">Você</span>}
                 </span>
                 {participant.isHost && (
-                  <span className="text-[10px] uppercase text-accent" title="dono do servidor">
-                    host
+                  <span className="shrink-0 rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent" title="dono do servidor">
+                    Host
                   </span>
                 )}
                 {sharing.has(participant.id) && (

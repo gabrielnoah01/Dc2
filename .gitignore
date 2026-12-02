@@ -8,3 +8,8 @@ release/
 settings.json
 conversations/
 *.diff
+.wrangler/
+.dev.vars
+.dev.vars.*
+relay/.env
+relay/.env.*

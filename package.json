@@ -1,7 +1,7 @@
 {
   "name": "only",
-  "version": "0.1.8",
-  "description": "Chat, voz e compartilhamento de tela P2P — sem servidor central",
+  "version": "0.1.13",
+  "description": "Chat, voz e compartilhamento de tela entre amigos",
   "main": "dist/main/index.js",
   "author": "gabrielnoah",
   "license": "MIT",
@@ -19,31 +19,43 @@
     "dist": "npm run icon && npm run build && electron-builder --win",
     "dist:dir": "npm run icon && npm run build && electron-builder --win --dir",
     "release": "npm run icon && npm run build && electron-builder --win --publish always",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.main.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.main.json --noEmit && tsc -p relay/tsconfig.json",
+    "relay:dev": "wrangler dev --config relay/wrangler.jsonc",
+    "relay:deploy": "wrangler deploy --config relay/wrangler.jsonc",
+    "test:relay": "npm run build:main && node --test tests/relay.test.cjs",
+    "test:voice": "npm run build:main && node --test tests/mutedSpeechReminder.test.cjs",
+    "test:update": "npm run build:main && node --test tests/updater.test.cjs"
   },
   "dependencies": {
-    "@runonflux/nat-upnp": "^1.0.2",
+    "@runonflux/nat-upnp": "^3.1.1",
     "electron-updater": "^6.8.9",
-    "ws": "^8.18.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261201.1",
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/ws": "^8.5.13",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
-    "concurrently": "^9.1.0",
+    "concurrently": "^9.2.5",
     "cross-env": "^7.0.3",
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8",
+    "electron": "~42.11.18",
+    "electron-builder": "^26.18.0",
     "postcss": "^8.4.49",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.2",
-    "vite": "^6.0.3",
+    "vite": "^6.4.6",
     "wait-on": "^8.0.1",
+    "wrangler": "^4.170.0",
     "zustand": "^5.0.2"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "$ws"
+    }
   }
 }

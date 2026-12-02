@@ -34,6 +34,8 @@ export const runtime = {
 type RuntimeListener = () => void;
 
 const listeners = new Set<RuntimeListener>();
+let localIce: RTCIceServer[] = ICE_SERVERS;
+let managedIce: RTCIceServer[] = [];
 
 /**
  * Avisa quem já está com conexões de pé que as preferências mudaram.
@@ -56,7 +58,8 @@ export function applyRuntimeSettings(settings: Settings): void {
   // Sem STUN, só candidatos locais: funciona na LAN e não contata ninguém.
   // Os servidores da pessoa entram junto (ou sozinhos, se o STUN público estiver
   // desligado) — é o que permite trocar a infraestrutura inteira por uma própria.
-  runtime.iceServers = buildIceServers(settings.network, ICE_SERVERS);
+  localIce = buildIceServers(settings.network, ICE_SERVERS);
+  runtime.iceServers = [...localIce, ...managedIce];
   runtime.forceRelay = settings.network.forceRelay;
   runtime.screenBitrate = screenBitrate;
   runtime.showCursor = settings.screen.showCursor;
@@ -73,4 +76,10 @@ export function applyRuntimeSettings(settings: Settings): void {
  */
 export function applyRoomFeatures(features: RoomFeatures): void {
   runtime.mesh = features.mesh;
+  applyManagedIce(features.managedIce ?? []);
+}
+
+export function applyManagedIce(servers: RTCIceServer[]): void {
+  managedIce = servers;
+  runtime.iceServers = [...localIce, ...managedIce];
 }

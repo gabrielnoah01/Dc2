@@ -5,6 +5,7 @@ import { NoiseSuppressionChain, browserSuppression } from './noiseSuppression';
 import { PeerLink } from './peerLink';
 import { VOICE_SENDER } from './quality';
 import { runtime } from './runtime';
+import { MutedSpeechReminder } from '@shared/mutedSpeechReminder';
 
 /** Como uma pessoa deve ser ouvida por mim — decisão local, ninguém mais vê. */
 export interface PeerAudio {
@@ -18,6 +19,7 @@ interface VoiceOptions {
   /** Id do host — o único peer com quem o convidado abre conexão. */
   hostId: string | null;
   onSpeaking(speakingIds: string[]): void;
+  onMutedSpeech(): void;
   onError(detail: string): void;
   /** Volume/silenciamento que EU escolhi para cada pessoa. */
   resolvePeerAudio(ownerId: string): PeerAudio;
@@ -53,6 +55,9 @@ export class VoiceManager {
   private readonly streamOwner = new Map<string, string>();
   private readonly audioElements = new Map<string, HTMLAudioElement>();
   private readonly monitors = new Map<string, Monitor>();
+  private readonly mutedSpeechReminder = new MutedSpeechReminder();
+  private localMonitor: Monitor | null = null;
+  private mutedSpeechIntervalMs: number | null = null;
   private localSenders = new Map<string, RTCRtpSender>();
 
   // Cadeia de captura do microfone.
@@ -164,13 +169,14 @@ export class VoiceManager {
   setMuted(muted: boolean): void {
     this.muted = muted;
     this.applyTransmitState();
+    this.mutedSpeechReminder.resetSpeech();
+    this.updateSpeakingTimer();
   }
 
   /** Ensurdecer: para de ouvir todo mundo — e, como no Discord, também cala você. */
   setDeafened(deafened: boolean): void {
     this.deafened = deafened;
-    if (deafened) this.muted = true;
-    this.applyTransmitState();
+    if (deafened) this.setMuted(true);
     this.refreshVolumes();
   }
 
@@ -281,6 +287,7 @@ export class VoiceManager {
 
     for (const monitor of this.monitors.values()) monitor.tap.disconnect();
     this.monitors.clear();
+    this.localMonitor = null;
 
     this.micSource?.disconnect();
     this.suppression?.dispose();
@@ -566,6 +573,7 @@ export class VoiceManager {
     if (monitor) {
       monitor.tap.disconnect();
       this.monitors.delete(track.id);
+      if (this.localMonitor === monitor) this.localMonitor = null;
       this.updateSpeakingTimer();
     }
   }
@@ -585,13 +593,15 @@ export class VoiceManager {
       const analyser = context.createAnalyser();
       analyser.fftSize = 512;
       tap.connect(analyser);
-      this.monitors.set(track.id, {
+      const monitor: Monitor = {
         analyser,
         tap,
         ownerOf,
         isLocal: upstream !== undefined,
         data: new Uint8Array(analyser.fftSize),
-      });
+      };
+      this.monitors.set(track.id, monitor);
+      if (monitor.isLocal) this.localMonitor = monitor;
       this.updateSpeakingTimer();
     } catch (error) {
       console.warn('[voz] sem indicador de fala para esta faixa', error);
@@ -603,26 +613,47 @@ export class VoiceManager {
     this.updateSpeakingTimer();
   }
 
+  setMutedSpeechInterval(intervalMs: number | null): void {
+    if (this.mutedSpeechIntervalMs === intervalMs) return;
+    this.mutedSpeechIntervalMs = intervalMs;
+    this.mutedSpeechReminder.resetSpeech();
+    this.updateSpeakingTimer();
+  }
+
   private updateSpeakingTimer(): void {
-    if (!this.stopped && this.speakingVisible && this.monitors.size > 0) {
+    const showSpeaking = this.speakingVisible && this.monitors.size > 0;
+    const watchMuted = this.muted && this.mutedSpeechIntervalMs !== null && this.localMonitor !== null;
+    if (!this.stopped && (showSpeaking || watchMuted)) {
       if (this.timer === null) this.timer = window.setInterval(() => this.pollSpeaking(), POLL_MS);
-      return;
+    } else if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
     }
 
-    if (this.timer !== null) window.clearInterval(this.timer);
-    this.timer = null;
-    if (!this.stopped && this.speaking.length > 0) {
+    if (!this.stopped && !showSpeaking && this.speaking.length > 0) {
       this.speaking = [];
       this.options.onSpeaking(this.speaking);
     }
   }
 
   private pollSpeaking(): void {
-    const active = new Set<string>();
     // 0–100 na interface vira 0–0.2 de RMS, faixa onde fala normal se separa
     // bem do ruído de fundo.
     const threshold = Math.max(0.005, (this.settings.speakingSensitivity / 100) * 0.2);
+    const local = this.localMonitor;
+    if (this.muted && local && this.mutedSpeechIntervalMs !== null) {
+      // O analisador está antes da faixa de envio. Mesmo mutado, só o nível
+      // do microfone local é lido aqui, sem reabrir o áudio para a sala.
+      local.analyser.getByteTimeDomainData(local.data);
+      const audible = rms(local.data) > Math.max(0.02, threshold);
+      if (this.mutedSpeechReminder.sample(audible, performance.now(), this.mutedSpeechIntervalMs)) {
+        this.options.onMutedSpeech();
+      }
+    }
 
+    if (!this.speakingVisible) return;
+
+    const active = new Set<string>();
     for (const monitor of this.monitors.values()) {
       if (monitor.isLocal && (this.muted || !this.transmitting)) continue;
       const ownerId = monitor.ownerOf();
