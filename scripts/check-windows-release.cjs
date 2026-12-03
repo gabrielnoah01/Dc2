@@ -124,7 +124,7 @@ async function checkUpgrade(previousTag, artifacts) {
   const installed = await install(previousFile);
 
   const server = createServer((request, response) => {
-    const artifact = artifacts.get(request.url);
+    const artifact = artifacts.get(new URL(request.url, 'http://127.0.0.1').pathname);
     if (!artifact) { response.writeHead(404).end(); return; }
     response.setHeader('Content-Length', statSync(artifact).size);
     createReadStream(artifact).pipe(response);
