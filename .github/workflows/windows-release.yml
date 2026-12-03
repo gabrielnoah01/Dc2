@@ -3,10 +3,10 @@ name: Validar release Windows
 on:
   workflow_dispatch:
     inputs:
-      assinar:
-        description: 'Assinar com o perfil Public Trust do Microsoft Artifact Signing'
-        type: boolean
-        default: false
+      upgrade_from:
+        description: 'Tag da release anterior para testar o download pelo atualizador'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -31,21 +31,11 @@ jobs:
       - run: npm run build
       - run: node --test 'tests/*.test.cjs'
       - name: Empacotar para teste
-        if: ${{ !inputs.assinar }}
         run: npx --no-install electron-builder --win --x64 --publish never
-      - name: Empacotar e assinar
-        if: inputs.assinar
-        run: npx --no-install electron-builder --win --x64 --config scripts/windows-release.cjs --publish never
+      - name: Testar instalador, portátil e atualização
+        run: node scripts/check-windows-release.cjs
         env:
-          ONLY_WINDOWS_SIGNING_PROVIDER: azure
-          ONLY_AZURE_SIGNING_ENDPOINT: ${{ vars.ONLY_AZURE_SIGNING_ENDPOINT }}
-          ONLY_AZURE_SIGNING_ACCOUNT: ${{ vars.ONLY_AZURE_SIGNING_ACCOUNT }}
-          ONLY_AZURE_SIGNING_PROFILE: ${{ vars.ONLY_AZURE_SIGNING_PROFILE }}
-          ONLY_WINDOWS_SIGNING_PUBLISHER: ${{ vars.ONLY_WINDOWS_SIGNING_PUBLISHER }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      - run: node scripts/check-windows-release.cjs
+          ONLY_TEST_UPGRADE_FROM: ${{ inputs.upgrade_from }}
       - uses: actions/upload-artifact@v4
         with:
           name: only-windows-x64

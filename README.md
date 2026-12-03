@@ -62,50 +62,31 @@ Para testar o empacotamento sem gerar instalador (gera a pasta descompactada):
 npm run dist:dir
 ```
 
-Builds locais podem sair sem assinatura. Se o Windows bloquear uma dessas versões,
-você pode rodar o projeto pelo código com `npm ci` e depois `npm start`.
+Se preferir rodar o projeto pelo código, use `npm ci` e depois `npm start`.
 
-### Gerar uma release assinada
+### Publicar uma atualização no GitHub
 
-O mantenedor assina o Only com um certificado Authenticode emitido por uma autoridade
-pública. Configure o certificado de assinatura de código no repositório Pessoal do
-Windows do mantenedor ou do agente de build, com acesso à chave privada pelo token
-ou pelo provedor de assinatura. No PowerShell, informe o thumbprint desse certificado
-e gere os arquivos para validação local.
+As builds do GitHub são distribuídas sem assinatura de código. O Windows pode
+exibir um aviso ao abrir o instalador ou o portátil. Baixe os arquivos da
+[página oficial do Only](https://github.com/gabrielnoah01/Dc2/releases/latest).
 
-```powershell
-Get-ChildItem -Recurse Cert: -CodeSigningCert | Select-Object Subject, Thumbprint
-$env:ONLY_WINDOWS_CERT_THUMBPRINT = "<thumbprint do certificado>"
-npm run dist:signed
-```
+Incremente a versão no package e no lockfile. Execute o workflow
+**Validar release Windows** para gerar os arquivos e testar a abertura do
+instalador e do portátil. Para também testar a atualização a partir de uma
+release existente, informe a tag anterior na opção do workflow.
 
-Para publicar, incremente a versão no `package.json` e no `package-lock.json`.
-Com `GH_TOKEN` configurado para o repositório, `npm run release` envia os arquivos
-para um rascunho em GitHub Releases, que o mantenedor pode revisar e publicar.
-A assinatura ocorre antes de o `electron-builder` gerar o `latest.yml` e o mapa
-de blocos. O empacotamento valida as assinaturas do aplicativo, do instalador e
-do portátil.
+Para publicar, anexe os quatro arquivos de uma mesma compilação à mesma release.
+O instalador e seu mapa de blocos precisam corresponder ao manifesto. A versão
+instalada pelo GitHub consulta o manifesto e verifica o hash SHA-512 do
+instalador baixado.
 
-O workflow **Validar release Windows** também pode assinar e testar os arquivos em
-um agente Windows do GitHub. Configure um perfil **Public Trust** no [Microsoft
-Artifact Signing](https://learn.microsoft.com/pt-br/azure/artifact-signing/quickstart),
-conforme a disponibilidade para o país do mantenedor. Adicione as entradas abaixo
-em **Settings → Secrets and variables → Actions**.
+- Instalador NSIS e sua extensão .blockmap
+- Executável portátil
+- Manifesto latest.yml
 
-- Em **Variables**, adicione `ONLY_AZURE_SIGNING_ENDPOINT`, `ONLY_AZURE_SIGNING_ACCOUNT`,
-  `ONLY_AZURE_SIGNING_PROFILE` e `ONLY_WINDOWS_SIGNING_PUBLISHER` (o campo Subject
-  completo do certificado).
-- Em **Secrets**, adicione `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` e `AZURE_CLIENT_SECRET` da
-  identidade de serviço com permissão de assinar nesse perfil.
-
-Execute o workflow com a opção **assinar**. Para publicar pelo GitHub, anexe os
-quatro arquivos do artefato `only-windows-x64` à mesma release.
-
-Ao instalar uma versão assinada, o Windows usa sua cadeia de confiança normal e
-o Only passa a verificar o editor nas atualizações seguintes. O usuário
-pode instalar direto pelo arquivo da release. Mantenha o mesmo nome de editor
-nas próximas releases. Quem teve uma versão antiga bloqueada pode baixar o novo
-instalador assinado assim que a release for publicada.
+É possível usar o script de release para enviar os quatro arquivos a um
+rascunho no GitHub com a credencial GH_TOKEN. Revise o rascunho e publique-o
+como release estável para disponibilizar a atualização automática.
 
 ### Empacotar para a Microsoft Store
 

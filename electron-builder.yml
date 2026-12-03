@@ -26,6 +26,7 @@ publish:
   provider: github
   owner: gabrielnoah01
   repo: Dc2
+  releaseType: draft
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
