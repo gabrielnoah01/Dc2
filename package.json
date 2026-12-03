@@ -1,6 +1,6 @@
 {
   "name": "only",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Chat, voz e compartilhamento de tela entre amigos",
   "main": "dist/main/index.js",
   "author": "gabrielnoah",

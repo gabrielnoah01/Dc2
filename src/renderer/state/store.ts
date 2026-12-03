@@ -6,6 +6,7 @@ import type { ConnectionUpdate, HostConnectionInfo, ReconnectStatus, Role } from
 interface SessionState {
   role: Role;
   selfId: string;
+  secureChat?: boolean;
   participants: Participant[];
   messages: ChatMessage[];
   /** Quem está compartilhando a tela agora (vazio = ninguém). */
@@ -24,7 +25,7 @@ interface SessionState {
   /** Convidado esperando o host abrir a porta (aprovação manual). */
   joinPending: string | null;
   startHost(info: HostConnectionInfo, selfId: string, participants: Participant[]): void;
-  startGuest(selfId: string, participants: Participant[], screenSharerIds: string[]): void;
+  startGuest(selfId: string, participants: Participant[], screenSharerIds: string[], secureChat?: boolean): void;
   endSession(reason?: string): void;
   setParticipants(participants: Participant[]): void;
   addMessage(message: ChatMessage): void;
@@ -46,6 +47,7 @@ interface SessionState {
 const EMPTY = {
   role: null as Role,
   selfId: '',
+  secureChat: undefined,
   participants: [] as Participant[],
   messages: [] as ChatMessage[],
   screenSharerIds: [] as string[],
@@ -71,10 +73,11 @@ export const useSession = create<SessionState>((set) => ({
       busy: false,
     }),
 
-  startGuest: (selfId, participants, screenSharerIds) =>
+  startGuest: (selfId, participants, screenSharerIds, secureChat) =>
     set({
       ...EMPTY,
       role: 'guest',
+      secureChat,
       selfId,
       participants,
       screenSharerIds,
@@ -127,6 +130,7 @@ export const useSession = create<SessionState>((set) => ({
           reconnect: status,
           role: status.role,
           selfId: status.selfId,
+          secureChat: status.secureChat,
           participants: status.participants,
           screenSharerIds: status.screenSharerIds,
           connection: status.role === 'host' ? status.connection : null,

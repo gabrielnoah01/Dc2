@@ -8,9 +8,10 @@ interface Props {
   selfId: string;
   speakingIds: string[];
   screenSharerIds: string[];
+  onKick?(participant: Participant): void;
 }
 
-export const ParticipantList = memo(function ParticipantList({ participants, selfId, speakingIds, screenSharerIds }: Props) {
+export const ParticipantList = memo(function ParticipantList({ participants, selfId, speakingIds, screenSharerIds, onKick }: Props) {
   const speaking = new Set(speakingIds);
   const sharing = new Set(screenSharerIds);
   const [openFor, setOpenFor] = useState<string | null>(null);
@@ -59,6 +60,9 @@ export const ParticipantList = memo(function ParticipantList({ participants, sel
                 >
                   <span className="block truncate text-sm font-medium">{participant.username}</span>
                   {isSelf && <span className="block text-xs text-slate-400">Você</span>}
+                  {participant.clipBuffer && <span className="block text-xs text-red-300" title="Gravação temporária ativada no dispositivo desta pessoa">
+                    Buffer de clipes ativo
+                  </span>}
                 </span>
                 {participant.isHost && (
                   <span className="shrink-0 rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent" title="dono do servidor">
@@ -75,6 +79,7 @@ export const ParticipantList = memo(function ParticipantList({ participants, sel
                 <PeerPopover
                   username={participant.username}
                   onClose={() => setOpenFor(null)}
+                  onKick={onKick ? () => onKick(participant) : undefined}
                 />
               )}
             </li>
@@ -89,7 +94,7 @@ export const ParticipantList = memo(function ParticipantList({ participants, sel
  * Ajustes locais de uma pessoa. Vale reforçar na própria interface que isso é
  * só para quem está mexendo — silenciar aqui não afeta ninguém mais.
  */
-function PeerPopover({ username, onClose }: { username: string; onClose(): void }) {
+function PeerPopover({ username, onClose, onKick }: { username: string; onClose(): void; onKick?(): void }) {
   const forPeer = useSettings((s) => s.forPeer);
   const setPeer = useSettings((s) => s.setPeer);
   const peer = forPeer(username);
@@ -146,6 +151,7 @@ function PeerPopover({ username, onClose }: { username: string; onClose(): void 
         />
       </label>
 
+      {onKick && <button className="btn-danger px-2 py-1 text-xs" onClick={onKick}>Remover da sala</button>}
       <p className="text-[11px] leading-snug text-slate-600">
         Só para você. A pessoa não é avisada e continua sendo ouvida pelos outros.
       </p>

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { SettingsPatch } from '@shared/ipc';
 import {
   DEFAULT_SETTINGS,
+  updateAudioSettings,
   peerSettings,
   type PeerSettings,
   type Settings,
@@ -41,7 +42,8 @@ export const useSettings = create<SettingsState>((set, get) => ({
         ...Object.fromEntries(
           Object.entries(patch).map(([key, value]) => [
             key,
-            { ...(state.settings[key as keyof Settings] as object), ...(value as object) },
+            key === 'audio' ? updateAudioSettings(state.settings.audio, patch.audio)
+              : { ...(state.settings[key as keyof Settings] as object), ...(value as object) },
           ]),
         ),
       } as Settings,

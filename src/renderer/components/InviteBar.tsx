@@ -14,6 +14,23 @@ import { Icon } from './Icons';
 export function InviteBar({ connection }: { connection: HostConnectionInfo }) {
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  const [rotateStatus, setRotateStatus] = useState('');
+  const [rotating, setRotating] = useState(false);
+
+  async function rotate() {
+    if (!window.confirm('Gerar outro convite? Os links antigos deixam de servir para entrar.')) return;
+    setRotating(true);
+    setRotateStatus('');
+    try {
+      const result = await window.only.rotateInvite();
+      if (result.ok) { setRevealed(false); setCopied(null); }
+      setRotateStatus(result.ok ? 'Novo convite gerado.' : result.error);
+    } catch {
+      setRotateStatus('Não foi possível trocar o convite.');
+    } finally {
+      setRotating(false);
+    }
+  }
 
   function copy(kind: string, value: string) {
     void navigator.clipboard.writeText(value);
@@ -62,9 +79,16 @@ export function InviteBar({ connection }: { connection: HostConnectionInfo }) {
           {revealed ? 'Esconder' : 'Mostrar'}
         </button>
 
+        <button className="btn-ghost px-2 py-1 text-xs" disabled={rotating} onClick={() => void rotate()}>
+          {rotating ? 'Trocando…' : 'Trocar convite'}
+        </button>
         <PortStatusLabel connection={connection} />
+        <span className="text-xs text-slate-400" role="status">{rotateStatus}</span>
       </div>
 
+      <p className="text-xs text-slate-400">
+        Chat por Wi-Fi local e acesso direto sem TLS. Voz e tela usam WebRTC criptografado.
+      </p>
       {connection.portStatus === 'checking' && (
         <p className="text-xs text-slate-400">
           Falando com o roteador para abrir a porta {connection.port}… isso leva alguns

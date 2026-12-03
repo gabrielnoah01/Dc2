@@ -1,7 +1,9 @@
+import type { SettingsPatch } from '../shared/ipc';
+import { isMainWindow } from './window';
 import { app, BrowserWindow } from 'electron';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DEFAULT_SETTINGS, mergeSettings, sanitizeIceServers, type Settings } from '../shared/settings';
+import { DEFAULT_SETTINGS, mergeSettings, updateAudioSettings, sanitizeIceServers, type Settings } from '../shared/settings';
 
 /**
  * Persistência das preferências, em JSON dentro de `userData`.
@@ -31,10 +33,10 @@ export function loadSettings(): Settings {
  * Aplica um patch parcial. O renderer manda só o que mudou, então mesclamos
  * por seção para não zerar o resto.
  */
-export function updateSettings(patch: DeepPartial<Settings>): Settings {
+export function updateSettings(patch: SettingsPatch): Settings {
   const current = loadSettings();
   const next: Settings = {
-    audio: { ...current.audio, ...(patch.audio ?? {}) },
+    audio: patch.audio ? updateAudioSettings(current.audio, patch.audio) : current.audio,
     chat: { ...current.chat, ...(patch.chat ?? {}) },
     shortcuts: { ...current.shortcuts, ...(patch.shortcuts ?? {}) },
     screen: { ...current.screen, ...(patch.screen ?? {}) },
@@ -49,7 +51,12 @@ export function updateSettings(patch: DeepPartial<Settings>): Settings {
         : current.network.iceServers,
     },
     security: { ...current.security, ...(patch.security ?? {}) },
-    app: { ...current.app, ...(patch.app ?? {}) },
+    app: {
+      ...current.app,
+      ...(patch.app ?? {}),
+      clipBufferSeconds: patch.app?.clipBufferSeconds === undefined ? current.app.clipBufferSeconds
+        : patch.app.clipBufferSeconds === 30 || patch.app.clipBufferSeconds === 60 ? patch.app.clipBufferSeconds : 0,
+    },
     // `peers` é substituído inteiro quando vem: é assim que dá para remover uma
     // pessoa da lista em vez de só sobrescrever.
     peers: patch.peers
@@ -82,7 +89,7 @@ function persist(settings: Settings): void {
 }
 
 function broadcast(settings: Settings): void {
-  for (const window of BrowserWindow.getAllWindows()) {
+  for (const window of BrowserWindow.getAllWindows().filter(isMainWindow)) {
     if (!window.isDestroyed()) window.webContents.send('event:settings', settings);
   }
 }
@@ -100,7 +107,3 @@ export function applySystemSettings(settings: Settings): void {
     console.error('[only] não deu para configurar o início automático', error);
   }
 }
-
-type DeepPartial<T> = {
-  [K in keyof T]?: T[K] extends object ? Partial<T[K]> : T[K];
-};

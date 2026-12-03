@@ -1,5 +1,5 @@
-import { memo, useEffect, useRef, useState } from 'react';
-import type { Attachment, ChatMessage } from '@shared/protocol';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { matchesHistory, type HistoryPage, type Attachment, type ChatMessage, type ChatQuote } from '@shared/protocol';
 import { MAX_CHAT_LENGTH } from '@shared/constants';
 import type { ChatPayload, OutgoingAttachment } from '@shared/ipc';
 import { useSettings } from '../state/settings';
@@ -11,11 +11,15 @@ interface Props {
   selfId: string;
   /** Com alguém compartilhando tela o chat cede espaço para o vídeo. */
   compact: boolean;
-  onSend(payload: ChatPayload): void;
+  onSend(payload: ChatPayload): Promise<void>;
+  isHost: boolean;
+  pin: ChatQuote | null;
 }
 
-export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, onSend }: Props) {
+export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, onSend, isHost, pin }: Props) {
   const [draft, setDraft] = useState('');
+  const [reply, setReply] = useState<ChatMessage | null>(null);
+  const composer = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<OutgoingAttachment | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -26,9 +30,64 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<ChatMessage[] | null>(null);
+  const [context, setContext] = useState<ChatMessage[] | null>(null);
+  const [anchor, setAnchor] = useState('');
+  const [searchStatus, setSearchStatus] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
+  const ticket = useRef(0);
+  const settingsOpen = useSettings(s => s.open);
+
+  function closeSearch() {
+    ticket.current++;
+    setSearchOpen(false); setResults(null); setContext(null); setAnchor(''); setQuery(''); setSearchStatus('');
+  }
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages]);
+    const shortcut = (e: KeyboardEvent) => {
+      if (!settingsOpen && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault(); setSearchOpen(true); searchInput.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [settingsOpen]);
+  useEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
+  useEffect(() => {
+    if (context && anchor) document.getElementById('chat-' + anchor)?.scrollIntoView({ block: 'center' });
+  }, [context, anchor]);
+  useEffect(() => window.only.onAttachment(({ messageId, dataUrl }) => {
+    if (dataUrl) setContext(rows => rows?.map(m => m.id === messageId && m.attachment ?
+      { ...m, attachment: { ...m.attachment, dataUrl } } : m) ?? null);
+  }), []);
+  async function search(id?: string) {
+    const text = query.trim();
+    if (!text && !id) return;
+    const mine = ++ticket.current;
+    setSearchStatus('Buscando…');
+    let page: HistoryPage = { messages: [], since: 0 };
+    let offline = false;
+    try { page = await window.only.searchChat({ text, anchor: id }); } catch { offline = true; }
+    if (mine !== ticket.current) return;
+    const available = messages.filter(m => m.ts >= page.since);
+    const index = available.findIndex(m => m.id === id);
+    const local = id ? (index >= 0 ? available.slice(Math.max(0, index - 10), index + 11) : [])
+      : available.filter(m => matchesHistory(m, text));
+    const byId = new Map([...page.messages, ...local].map(m => [m.id, m]));
+    const rows = [...byId.values()].sort((a, b) => a.ts - b.ts);
+    if (id && !rows.some(message => message.id === id)) {
+      setSearchStatus('Essa mensagem já não está disponível no histórico.');
+      return;
+    }
+    if (id) { setAnchor(id); setContext(rows); }
+    else { setResults(rows.reverse().slice(0, 60)); setContext(null); setAnchor(''); }
+    setSearchStatus(offline ? 'Histórico remoto indisponível. Exibindo mensagens desta sessão.' : '');
+  }
+
+  useEffect(() => {
+    if (!searchOpen) bottomRef.current?.scrollIntoView({ block: 'end' });
+  }, [messages, searchOpen]);
 
   async function attach(file: File | null | undefined) {
     if (!file) return;
@@ -48,13 +107,41 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
     }
   }
 
-  function send() {
+  async function send() {
     const text = draft.trim();
-    if (!text && !pending) return;
-    onSend({ text, ...(pending ? { attachment: pending } : {}) });
-    setDraft('');
-    setPending(null);
+    if (busy || (!text && !pending)) return;
+    setBusy(true);
+    try {
+      await onSend({ text, attachment: pending ?? undefined, replyTo: reply?.id });
+      setDraft(current => current === draft ? '' : current);
+      setPending(current => current === pending ? null : current);
+      setReply(current => current === reply ? null : current);
+    } catch {
+      setError('Não foi possível enviar a mensagem.');
+    } finally {
+      setBusy(false);
+    }
   }
+
+  function jumpTo(id: string) {
+    const row = document.getElementById('chat-' + id);
+    if (row) {
+      row.scrollIntoView({ block: 'center' });
+      row.focus({ preventScroll: true });
+      return;
+    }
+    setSearchOpen(true);
+    void search(id);
+  }
+
+  const setPin = useCallback(async (id: string | null) => {
+    if (!await window.only.setPin(id).catch(() => false)) setError('Não foi possível atualizar a mensagem fixada.');
+  }, []);
+
+  const beginReply = useCallback((message: ChatMessage) => {
+    setReply(message);
+    composer.current?.focus();
+  }, []);
 
   return (
     <section
@@ -79,21 +166,48 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
       <h2 className="flex shrink-0 items-center gap-2.5 border-b border-ink-700 px-4 py-3 text-sm font-semibold text-slate-100 lg:px-5">
         <Icon.chat size={17} className="text-accent" />
         Chat da sala
+        <button className="btn-ghost ml-auto px-2 py-1 text-xs" onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}>
+          {searchOpen ? 'Fechar busca' : 'Buscar (Ctrl+F)'}</button>
       </h2>
+      {pin && <div className="flex shrink-0 items-center gap-2 border-b border-ink-700 px-4 py-1 text-xs">
+        <button className="min-w-0 flex-1 truncate text-left text-accent" onClick={() => jumpTo(pin.id)}>
+          Fixada · {pin.username} · {pin.text}
+        </button>
+        {isHost && <button className="btn-ghost px-2 py-1" onClick={() => void setPin(null)}>Desafixar</button>}
+      </div>}
+      {searchOpen && <form className="flex items-center gap-2 px-3 py-1" onSubmit={e => { e.preventDefault(); void search(); }}>
+        <input ref={searchInput} className="field min-w-0 flex-1" aria-label="Buscar por palavra ou participante"
+          placeholder="Palavra ou participante" maxLength={200} value={query} onChange={e => {
+            ticket.current++; setQuery(e.target.value); setResults(null); setContext(null); setSearchStatus('');
+          }} onKeyDown={e => { if (e.key === 'Escape') closeSearch(); }} />
+        <button className="btn-ghost" disabled={!query.trim()}>Buscar</button>
+        {context && <button type="button" className="btn-ghost" onClick={() => setContext(null)}>Resultados</button>}
+      </form>}
+      {searchStatus && <p role="status" className="px-3 text-xs text-slate-400">{searchStatus}</p>}
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-4">
-        {messages.length === 0 && (
+        {results && !context && <div className="flex flex-col">
+          {!results.length && <p className="text-sm text-slate-400">Nenhuma mensagem encontrada.</p>}
+          {results.map(m => <button key={m.id} className="truncate rounded p-2 text-left text-sm hover:bg-ink-800"
+            onClick={() => void search(m.id)}><strong>{m.username}</strong> · {new Date(m.ts).toLocaleDateString('pt-BR')} · {m.text || m.attachment?.name}</button>)}
+        </div>}
+        {!results && messages.length === 0 && (
           <div className="flex h-full min-h-fit flex-col items-center justify-center gap-2 px-3 text-center">
             {!compact && <span className="surface-icon mb-1 h-12 w-12"><Icon.chat size={22} /></span>}
             <p className="text-sm font-medium text-slate-100">Nenhuma mensagem ainda</p>
             {!compact && <p className="text-sm text-slate-400">Envie uma mensagem ou arraste uma imagem para cá.</p>}
           </div>
         )}
-        {messages.map((message) => (
+        {(context ?? (results ? [] : messages)).map((message) => (
           <MessageRow
             key={message.id}
+            selected={!!context && message.id === anchor}
             message={message}
             isOwn={message.fromId === selfId}
             onOpen={setLightbox}
+            onJump={message.reply ? jumpTo : undefined}
+            onReply={beginReply}
+            onPin={isHost ? setPin : undefined}
+            pinned={message.id === pin?.id}
           />
         ))}
         <div ref={bottomRef} />
@@ -105,6 +219,10 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
         </p>
       )}
 
+      {reply && <div className="mx-3 flex shrink-0 items-center gap-2 rounded bg-ink-800 px-2 py-1 text-xs">
+        <span className="min-w-0 flex-1 truncate">Respondendo a {reply.username} · {reply.text || 'Imagem anexada'}</span>
+        <button className="btn-ghost px-2 py-1" onClick={() => setReply(null)}>Cancelar resposta</button>
+      </div>}
       {pending && (
         <div className="mx-3 mb-2 flex animate-pop-in items-center gap-3 rounded-lg bg-ink-800 p-2 ring-1 ring-ink-600">
           <img src={pending.dataUrl} alt="" className="h-14 w-20 rounded object-cover" />
@@ -141,6 +259,7 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
         </button>
         <input
           className="field min-w-0 flex-1"
+          ref={composer}
           aria-label="Mensagem"
           value={draft}
           maxLength={MAX_CHAT_LENGTH}
@@ -191,14 +310,19 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
 
 const messageTime = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
-const MessageRow = memo(function MessageRow({ message, isOwn, onOpen }: {
+const MessageRow = memo(function MessageRow({ message, selected, isOwn, onOpen, onJump, onReply, onPin, pinned }: {
   message: ChatMessage;
+  selected: boolean;
   isOwn: boolean;
   onOpen(dataUrl: string): void;
+  onJump?(id: string): void;
+  onReply(message: ChatMessage): void;
+  onPin?(id: string | null): void;
+  pinned: boolean;
 }) {
   const sentAt = new Date(message.ts);
   return (
-    <div className="flex items-start gap-3 rounded-lg px-2 py-2 text-sm leading-relaxed hover:bg-ink-800">
+    <div id={'chat-' + message.id} tabIndex={-1} className={`flex items-start gap-3 rounded-lg px-2 py-2 text-sm leading-relaxed hover:bg-ink-800 ${selected ? 'bg-ink-800 ring-1 ring-accent' : ''}`}>
       <span aria-hidden="true" className="surface-icon h-8 w-8 rounded-lg font-semibold">
         {message.username.slice(0, 1).toUpperCase()}
       </span>
@@ -209,12 +333,18 @@ const MessageRow = memo(function MessageRow({ message, isOwn, onOpen }: {
             {Number.isNaN(sentAt.getTime()) ? '' : messageTime.format(sentAt)}
           </span>
         </div>
+        {message.reply && <button className="block max-w-full truncate border-l border-accent pl-2 text-left text-xs text-slate-400"
+          onClick={() => onJump?.(message.reply!.id)}>{message.reply.username} · {message.reply.text}</button>}
         {message.text && (
           <p className="whitespace-pre-wrap break-words text-slate-300">{message.text}</p>
         )}
         {message.attachment && (
           <AttachmentView messageId={message.id} attachment={message.attachment} onOpen={onOpen} />
         )}
+      </div>
+      <div className="ml-auto flex shrink-0 gap-1">
+        <button className="btn-ghost px-2 py-0.5 text-xs" onClick={() => onReply(message)}>Responder</button>
+        {onPin && <button className="btn-ghost px-2 py-0.5 text-xs" onClick={() => onPin(pinned ? null : message.id)}>{pinned ? 'Desafixar' : 'Fixar'}</button>}
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
-import { createMainWindow, revealWindow } from './window';
+import { createMainWindow, isMainWindow, revealWindow } from './window';
 import { registerIpcHandlers, disposeSession } from './ipc/handlers';
 import { registerDisplayMediaHandler } from './screenSource';
 import { registerUpdater, startUpdateChecks, stopUpdateChecks } from './updater';
@@ -35,7 +35,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 function notifyRenderer(detail: string): void {
-  for (const window of BrowserWindow.getAllWindows()) {
+  for (const window of BrowserWindow.getAllWindows().filter(isMainWindow)) {
     try {
       if (!window.isDestroyed()) window.webContents.send('event:error', detail);
     } catch {
@@ -66,7 +66,7 @@ function receiveInvite(args: string[]): void {
   const invite = args.find((arg) => arg.startsWith(`${APP_PROTOCOL}://`) && parseInvite(arg)?.relayRoom);
   if (!invite) return;
   pendingInvite = invite;
-  for (const window of BrowserWindow.getAllWindows()) {
+  for (const window of BrowserWindow.getAllWindows().filter(isMainWindow)) {
     if (!window.isDestroyed()) window.webContents.send(IPC_EVENT.inviteActivated);
   }
 }
@@ -75,7 +75,7 @@ if (primary) receiveInvite(process.argv);
 app.on('second-instance', (_event, args) => {
   receiveInvite(args);
   logToFile('boot', 'segunda abertura — trazendo a janela existente para a frente');
-  const [window] = BrowserWindow.getAllWindows();
+  const [window] = BrowserWindow.getAllWindows().filter(isMainWindow);
   if (window) revealWindow(window);
 });
 
@@ -124,7 +124,7 @@ app.whenReady().then(() => {
   logToFile('boot', 'pronto');
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    if (BrowserWindow.getAllWindows().filter(isMainWindow).length === 0) createMainWindow();
   });
 });
 

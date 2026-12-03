@@ -39,35 +39,26 @@ export function NetworkHealth({
       {open && (
         <div className="absolute bottom-full right-0 z-30 mb-2 w-64 animate-fade-up rounded-xl border border-ink-600 bg-ink-900 p-3 shadow-pop">
           <p className="text-xs font-medium text-slate-200">Conexões</p>
-          <ul className="mt-2 flex flex-col gap-2">
-            {health.peers.map((peer) => (
-              <li key={peer.peerId} className="flex items-center gap-2">
-                <Dot grade={peer.grade} />
-                <span className="min-w-0 flex-1 truncate text-[11px] text-slate-300">
-                  {participantName(participants, peer.peerId)}
-                </span>
-                <span className="shrink-0 text-[10px] tabular-nums text-slate-500">
-                  {describePeer(peer.rttMs, peer.lossPercent, peer.connected)}
-                </span>
+          <ul className="mt-2 flex max-h-64 flex-col gap-2 overflow-auto">
+            {health.peers.map(peer => (
+              <li key={peer.peerId + peer.channel} className="text-xs text-slate-300">
+                <div className="flex items-center gap-2"><Dot grade={peer.grade} />
+                  {participantName(participants, peer.peerId)} · {peer.channel === 'voice' ? 'Voz' : 'Tela'}
+                  {peer.rttMs != null && <span className="ml-auto">{peer.rttMs} ms</span>}
+                </div>
+                <p>Recepção · {formatBitrate(peer.downBps)}{lossLabel(peer.lossPercent)}</p>
+                <p>Envio · {formatBitrate(peer.upBps)}{lossLabel(peer.sendLossPercent)}</p>
               </li>
             ))}
           </ul>
-          <p className="mt-2.5 text-[10px] leading-relaxed text-slate-500">
-            Perda acima de 3% pica a voz; ida e volta acima de 300 ms faz todo mundo falar por
-            cima. Se só uma pessoa está vermelha, é a rede dela.
-          </p>
         </div>
       )}
     </div>
   );
 }
 
-function describePeer(rttMs: number | null, lossPercent: number | null, connected: boolean): string {
-  if (!connected) return 'ligando…';
-  const parts: string[] = [];
-  if (rttMs !== null) parts.push(`${Math.round(rttMs)} ms`);
-  if (lossPercent !== null && lossPercent >= 0.1) parts.push(`${lossPercent.toFixed(1)}% perda`);
-  return parts.length > 0 ? parts.join(' · ') : 'medindo…';
+function lossLabel(percent: number | null) {
+  return percent == null ? '' : ` · ${percent.toFixed(1)}% de perda`;
 }
 
 const TONE: Record<NetGrade, string> = {

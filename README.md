@@ -7,7 +7,7 @@ ou marcar **Usar rooms.fsociety.city** para gerar um convite pelo domínio.
 ## Como funciona
 
 - O host sobe um **servidor WebSocket** (`ws`) em `0.0.0.0:PORTA`. Cada convidado abre **uma**
-  conexão WebSocket direto para o host — topologia estrela, sem mesh entre convidados.
+  conexão WebSocket para o host, direta ou pelo domínio de convites. A mídia usa estrela por padrão, com malha opcional.
 - Esse canal WebSocket carrega: chat de texto (o host faz o broadcast), presença e a
   **sinalização WebRTC** (SDP/ICE) repassada pelo host.
 - Voz e tela rodam em `RTCPeerConnection` host↔convidado. O host recebe o áudio de cada um e
@@ -188,10 +188,24 @@ src/
 Regra de divisão: `ws` só existe no processo main; `RTCPeerConnection`, `getUserMedia` e
 `getDisplayMedia` só existem no renderer. A sinalização atravessa por IPC.
 
+## Conversa e clipes
+
+- Use **Responder** em uma mensagem para citá-la. O anfitrião pode manter
+  uma mensagem fixada no topo do chat enquanto a sala estiver aberta.
+- Nas transmissões com som, **Só áudio** pausa o vídeo e continua a reprodução
+  do áudio mesmo quando a janela está minimizada.
+- O anfitrião pode remover alguém em **Pessoas** ou **Trocar convite**. O novo
+  convite invalida os anteriores para futuras entradas. Quem já está na sala
+  pode continuar, e, se cair, pode precisar do convite atualizado.
+- Em **Configurações → Aplicativo → Clipes**, ative o buffer de 30 ou 60 segundos.
+  O Only indica na sala quem tem o buffer ativo. A voz e as transmissões com
+  vídeo ativo são capturadas localmente em memória. Os botões **Clipar** salvam
+  até os últimos 30 segundos em WebM na pasta escolhida pelo usuário.
+
 ## Limitações conhecidas
 
 - O chat de texto trafega **sem criptografia** (`ws://`, sem TLS). Voz e tela já são
   criptografadas por DTLS-SRTP.
 - Sem identidade real: o nome é escolhido livremente por quem entra.
 - Áudio com forwarding começa a degradar acima de ~5 participantes.
-- Um compartilhamento de tela por vez.
+- O upload do anfitrião cresce com o número de espectadores e transmissões na configuração em estrela.

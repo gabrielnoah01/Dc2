@@ -150,3 +150,73 @@ test('sala encerrada avisa os convidados e recusa novas conexões', { timeout: 2
   assert.equal(reason.toString(), ROOM_ENDED_REASON);
   await assert.rejects(once(connect(active.id, 'guest', active.guestKey), 'open'), /404/);
 });
+
+test('convite de domínio novo mantém o convidado ativo na ponte anterior', { timeout: 30_000 }, async t => {
+  const priorOrigin = process.env.ONLY_RELAY_ORIGIN;
+  process.env.ONLY_RELAY_ORIGIN = new URL(origin).origin;
+  t.after(() => {
+    if (priorOrigin === undefined) delete process.env.ONLY_RELAY_ORIGIN;
+    else process.env.ONLY_RELAY_ORIGIN = priorOrigin;
+  });
+  const Module = require('node:module');
+  const load = Module._load;
+  let DomainHostRelay;
+  try {
+    Module._load = function (id, ...args) {
+      return id === 'electron' ? { app: { isPackaged: false } } : load.call(this, id, ...args);
+    };
+    ({ DomainHostRelay } = require('../dist/main/network/domainRelay.js'));
+  } finally {
+    Module._load = load;
+  }
+  const { HostServer } = require('../dist/main/network/hostServer.js');
+  const { PROTOCOL_VERSION } = require('../dist/shared/constants.js');
+  const old = await room();
+  const fresh = await room();
+  const host = new HostServer(old.guestKey, 'Host', {
+    onParticipants() {}, onChat() {}, onSignal() {}, onScreenShare() {}, onJoinRequests() {}, onError: assert.fail,
+  }, { history: () => [], persist: message => message, attachment: () => null });
+  await host.start(0);
+  t.after(() => host.stop());
+  const { port } = host.server.address();
+  const oldRelay = await DomainHostRelay.create(old.hostKey, old.guestKey, port, () => {});
+  const freshRelay = await DomainHostRelay.create(fresh.hostKey, fresh.guestKey, port, () => {});
+  t.after(() => Promise.all([oldRelay.stop(), freshRelay.stop()]));
+  await oldRelay.connect();
+
+  const awaitMessage = (socket, type) => new Promise(resolve => {
+    function receiveMessage(data) {
+      const message = JSON.parse(data);
+      if (message.type !== type) return;
+      socket.off('message', receiveMessage);
+      resolve(message);
+    }
+    socket.on('message', receiveMessage);
+  });
+  const joinRoom = async credentials => {
+    const socket = connect(credentials.id, 'guest', credentials.guestKey);
+    const admit = awaitMessage(socket, 'join:accepted');
+    await once(socket, 'open');
+    socket.send(JSON.stringify({ type: 'join', token: credentials.guestKey, username: 'Convidado',
+      protocol: PROTOCOL_VERSION }));
+    await admit;
+    return socket;
+  };
+
+  const existing = await joinRoom(old);
+  await freshRelay.connect();
+  host.rotateToken(fresh.guestKey);
+  const drained = new Promise(resolve => oldRelay.retire(resolve));
+  const blocked = connect(old.id, 'guest', old.guestKey);
+  const blockedClose = once(blocked, 'close');
+  await blockedClose;
+
+  const newcomer = await joinRoom(fresh);
+  const existingChat = awaitMessage(existing, 'chat:broadcast');
+  const newcomerChat = awaitMessage(newcomer, 'chat:broadcast');
+  await host.sendChatFromHost('Continuidade após trocar convite');
+  assert.equal((await existingChat).message.id, (await newcomerChat).message.id);
+
+  existing.close();
+  await drained;
+});

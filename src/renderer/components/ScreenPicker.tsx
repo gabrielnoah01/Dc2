@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import type { ScreenSource } from '@shared/ipc';
-import { SHARE_PRESETS, type SharePresetId } from '../webrtc/quality';
+import { sharePresets, type SharePresetId } from '../webrtc/quality';
 import { useSettings } from '../state/settings';
 import { useWindowActivity } from '../state/windowActivity';
 import { Icon } from './Icons';
 
 interface Props {
   listSources(): Promise<ScreenSource[]>;
-  onConfirm(sourceId: string, preset: SharePresetId): Promise<void>;
+  onConfirm(sourceId: string, preset: SharePresetId, includeAudio: boolean): Promise<void>;
   onCancel(): void;
 }
 
@@ -23,7 +23,9 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
   const [tab, setTab] = useState<Tab>('screen');
   const [selected, setSelected] = useState<string | null>(null);
   const defaultPreset = useSettings((s) => s.settings.screen.defaultPreset);
+  const presets = sharePresets(useSettings((s) => s.settings.app.performanceMode));
   const [preset, setPreset] = useState<SharePresetId>(defaultPreset);
+  const [includeAudio, setIncludeAudio] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const hidden = useWindowActivity() === 'hidden';
@@ -73,7 +75,7 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
     if (!selected || starting) return;
     setStarting(true);
     try {
-      await onConfirm(selected, preset);
+      await onConfirm(selected, preset, includeAudio);
     } finally {
       setStarting(false);
     }
@@ -150,7 +152,7 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
 
         <div className="flex flex-wrap items-center gap-2 border-t border-ink-600 pt-3">
           <span className="text-xs font-medium text-slate-300">Modo</span>
-          {Object.values(SHARE_PRESETS).map((option) => (
+          {Object.values(presets).map((option) => (
             <button
               key={option.id}
               aria-pressed={preset === option.id}
@@ -166,15 +168,23 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
             </button>
           ))}
           <span className="text-xs text-slate-400">
-            {SHARE_PRESETS[preset].description}
+            {presets[preset].description}
           </span>
         </div>
+
+        {window.only.supportsShareAudio && (
+          <label className="flex items-center gap-2 text-sm text-slate-200">
+            <input type="checkbox" checked={includeAudio} onChange={e => setIncludeAudio(e.target.checked)} />
+            Incluir som
+            <span className="text-xs text-slate-400">Compartilha o áudio dos outros aplicativos abertos. A conversa do Only fica de fora.</span>
+          </label>
+        )}
 
         <footer className="flex items-center gap-2">
           <span className="text-xs text-slate-400">
             {tab === 'screen'
               ? 'A tela inteira, incluindo tudo o que estiver nela.'
-              : 'Só a janela escolhida — o resto fica privado.'}
+              : 'A imagem mostra apenas a janela escolhida.'}
           </span>
           <button className="btn-ghost ml-auto" onClick={onCancel}>
             Cancelar

@@ -1,3 +1,4 @@
+import { isMainWindow } from './window';
 import { BrowserWindow, globalShortcut } from 'electron';
 import { loadSettings } from './settings';
 import type { Settings } from '../shared/settings';
@@ -19,7 +20,7 @@ let pttTimer: NodeJS.Timeout | null = null;
 let pttActive = false;
 
 function emit(action: ShortcutAction): void {
-  for (const window of BrowserWindow.getAllWindows()) {
+  for (const window of BrowserWindow.getAllWindows().filter(isMainWindow)) {
     if (!window.isDestroyed()) window.webContents.send('event:shortcut', action);
   }
 }

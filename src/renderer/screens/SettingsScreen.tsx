@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useSettings } from '../state/settings';
 import { Row, Section, Select, ShortcutInput, Slider, Toggle } from '../components/controls';
+import { MicrophonePreview } from '../components/MicrophonePreview';
 import { IceServerEditor } from '../components/IceServerEditor';
 import { MAX_USERNAME_LENGTH } from '@shared/constants';
 import type { ConversationSummary, UpdateStatus } from '@shared/ipc';
 import { Icon } from '../components/Icons';
 import { RetentionPicker } from '../components/RetentionPicker';
 import { NOISE_PROFILES } from '../webrtc/noiseSuppression';
+import { sharePresets } from '../webrtc/quality';
 import type { NoiseSuppressionLevel } from '@shared/settings';
 
 /**
@@ -142,7 +144,7 @@ export default function SettingsScreen({ update, onClose }: { update: UpdateStat
     return (
       <>
         <Section title="Dispositivos">
-          <Row label="Microfone">
+          <Row label="Microfone" hint="O ganho e a supressão de ruído são lembrados para o microfone selecionado.">
             <Select
               value={audio.inputDeviceId}
               onChange={(inputDeviceId) => void save({ audio: { inputDeviceId } })}
@@ -169,6 +171,8 @@ export default function SettingsScreen({ update, onClose }: { update: UpdateStat
             />
           </Row>
         </Section>
+
+        <MicrophonePreview settings={audio} />
 
         <Section title="Volumes">
           <Row label="Volume do microfone" hint="Quanto os outros te ouvem">
@@ -446,20 +450,23 @@ export default function SettingsScreen({ update, onClose }: { update: UpdateStat
           <Select
             value={screen.defaultPreset}
             onChange={(defaultPreset) => void save({ screen: { defaultPreset } })}
-            options={[
-              { value: 'fluid', label: 'Fluidez — 1080p a 60 fps' },
-              { value: 'sharp', label: 'Nitidez — 1440p a 60 fps' },
-            ]}
+            options={Object.values(sharePresets(settings.app.performanceMode)).map(({ id, label }) => ({
+              value: id, label,
+            }))}
           />
         </Row>
-        <Row label="Teto de banda por tela" hint="Baixe se a transmissão travar pela internet">
+        <Row label="Teto de banda por tela" hint="Vale nos dois modos. Aumente se a imagem perder detalhes e houver upload disponível.">
           <Slider
             value={screen.maxBitrateMbps}
             min={1}
-            max={20}
+            max={32}
             suffix=" Mbps"
             onChange={(maxBitrateMbps) => void save({ screen: { maxBitrateMbps } })}
           />
+        </Row>
+        <Row label="Baixar o som da tela durante a fala" hint="Escolha quanto reduzir o som compartilhado enquanto alguém fala.">
+          <Slider value={screen.speechDuckingPercent} min={0} max={100} suffix="%"
+            onChange={speechDuckingPercent => void save({ screen: { speechDuckingPercent } })} />
         </Row>
         <Row label="Mostrar o cursor do mouse">
           <Toggle
@@ -652,6 +659,30 @@ export default function SettingsScreen({ update, onClose }: { update: UpdateStat
               placeholder="como os outros vão te ver"
               onChange={(event) => void save({ app: { username: event.target.value } })}
             />
+          </Row>
+        </Section>
+
+        <Section title="Áudio e vídeo">
+          <Row
+            label="Modo desempenho"
+            hint="Economiza recursos durante as chamadas. Desative para enviar voz com mais banda, compartilhar em maior resolução e suavizar a reprodução das telas recebidas."
+          >
+            <Toggle
+              ariaLabel="Modo desempenho"
+              value={app.performanceMode}
+              onChange={(performanceMode) => void save({ app: { performanceMode } })}
+            />
+          </Row>
+        </Section>
+
+        <Section title="Clipes">
+          <Row label="Gravação temporária" hint="Guarda em memória a voz da sala e as transmissões com vídeo ativo. Só grava no disco quando você salva um clipe.">
+            <select className="field" aria-label="Duração do buffer de clipes" value={app.clipBufferSeconds}
+              onChange={event => void save({ app: { clipBufferSeconds: Number(event.target.value) as 0 | 30 | 60 } })}>
+              <option value={0}>Desativada</option>
+              <option value={30}>30 segundos</option>
+              <option value={60}>60 segundos</option>
+            </select>
           </Row>
         </Section>
 

@@ -1,7 +1,7 @@
-import { runtime } from './runtime';
+import { onRuntimeChange, runtime } from './runtime';
 import type { IncomingSignal } from '@shared/ipc';
 import type { RtcChannel } from '@shared/protocol';
-import type { SenderQuality } from './quality';
+import { voiceQuality, type SenderQuality } from './quality';
 import { tuneOpus } from './sdp';
 
 export interface PeerLinkEvents {
@@ -35,10 +35,42 @@ export interface PeerLinkEvents {
 export class PeerLink {
   readonly pc: RTCPeerConnection;
 
+  private readonly offRuntimeChange: () => void;
   private makingOffer = false;
   private ignoreOffer = false;
   private settingRemoteAnswer = false;
   private closed = false;
+  private recoveryTimer: number | undefined;
+  private attempts = 0;
+  private pendingIce: RTCIceCandidateInit[] = [];
+  private signaling = Promise.resolve();
+
+  get recovering(): boolean { return this.recoveryTimer !== undefined; }
+
+  restart(manual = false): void {
+    if (this.closed) return;
+    if (manual) {
+      window.clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+      this.attempts = 0;
+    }
+    if (this.recovering || this.attempts >= 3) return;
+    const wait = manual ? 0 : this.pc.connectionState === 'disconnected' ? 2500 : 500;
+    this.recoveryTimer = window.setTimeout(() => {
+      this.attempts++;
+      try {
+        this.pc.setConfiguration({ ...this.pc.getConfiguration(),
+          iceServers: runtime.iceServers, iceTransportPolicy: runtime.forceRelay ? 'relay' : 'all' });
+      } catch (error) {
+        console.warn('[rtc] não deu para atualizar servidores ICE', error);
+      }
+      this.pc.restartIce();
+      this.recoveryTimer = window.setTimeout(() => {
+        this.recoveryTimer = undefined;
+        if (this.pc.connectionState !== 'connected') this.restart();
+      }, 5000 * this.attempts);
+    }, wait);
+  }
 
   /**
    * Qualidade pedida em cada faixa que sai daqui.
@@ -74,6 +106,17 @@ export class PeerLink {
       iceTransportPolicy: runtime.forceRelay ? 'relay' : 'all',
     });
 
+    this.offRuntimeChange = onRuntimeChange((modeChanged) => {
+      if (!modeChanged) return;
+      if (this.channel === 'voice') {
+        for (const sender of this.tuned.keys()) {
+          void this.tuneSender(sender, voiceQuality(runtime.performanceMode));
+        }
+      } else {
+        for (const receiver of this.pc.getReceivers()) this.tuneScreenReceiver(receiver);
+      }
+    });
+
     this.pc.onnegotiationneeded = async () => {
       try {
         this.makingOffer = true;
@@ -92,12 +135,15 @@ export class PeerLink {
       if (candidate) this.send({ candidate: candidate.toJSON() });
     };
 
-    this.pc.ontrack = ({ track, streams }) => {
+    this.pc.ontrack = ({ track, streams, receiver }) => {
+      if (this.channel === 'screen' && track.kind === 'video') this.tuneScreenReceiver(receiver);
       const stream = streams[0] ?? new MediaStream([track]);
       this.events.onTrack(track, stream);
       // `mute`/`ended` cobrem tanto o fim explícito quanto a remoção da faixa.
       track.addEventListener('ended', () => this.events.onTrackEnded(track, stream));
-      stream.addEventListener('removetrack', () => this.events.onTrackEnded(track, stream));
+      stream.addEventListener('removetrack', (event) => {
+        if (event.track === track) this.events.onTrackEnded(track, stream);
+      });
       track.addEventListener('mute', () => this.events.onTrackMuted?.(track, stream));
       track.addEventListener('unmute', () => this.events.onTrackUnmuted?.(track, stream));
     };
@@ -105,7 +151,15 @@ export class PeerLink {
     this.pc.onconnectionstatechange = () => {
       // Negociação fechada: agora as `encodings` existem de verdade e o que
       // foi pedido antes da hora pode finalmente valer.
-      if (this.pc.connectionState === 'connected') this.reapplyTuning();
+      const state = this.pc.connectionState;
+      if (state === 'connected') {
+        window.clearTimeout(this.recoveryTimer);
+        this.recoveryTimer = undefined;
+        this.attempts = 0;
+        this.reapplyTuning();
+      } else if (state === 'disconnected' || state === 'failed') {
+        this.restart();
+      }
       this.events.onStateChange?.(this.pc.connectionState);
     };
 
@@ -118,7 +172,9 @@ export class PeerLink {
 
   addTrack(track: MediaStreamTrack, stream: MediaStream): RTCRtpSender | null {
     if (this.closed) return null;
-    return this.pc.addTrack(track, stream);
+    const sender = this.pc.addTrack(track, stream);
+    if (this.channel === 'voice') void this.tuneSender(sender, voiceQuality(runtime.performanceMode));
+    return sender;
   }
 
   /**
@@ -163,6 +219,7 @@ export class PeerLink {
         parameters.encodings = [{}];
       }
       for (const encoding of parameters.encodings) {
+        if (quality.active !== undefined) encoding.active = quality.active;
         encoding.maxBitrate = quality.maxBitrate;
         if (quality.maxFramerate) encoding.maxFramerate = quality.maxFramerate;
         // Sem escala explícita o Chromium escolhe encolher a imagem na primeira
@@ -171,7 +228,7 @@ export class PeerLink {
           encoding.scaleResolutionDownBy = quality.scaleResolutionDownBy;
         }
         encoding.priority = 'high';
-        encoding.networkPriority = 'high';
+        encoding.networkPriority = this.channel === 'voice' ? 'high' : 'medium';
       }
       if (quality.degradationPreference) {
         parameters.degradationPreference = quality.degradationPreference;
@@ -182,35 +239,10 @@ export class PeerLink {
     }
   }
 
-  /**
-   * Pede codecs melhores para vídeo. VP9/AV1 entregam bem mais nitidez que o
-   * H264 no mesmo bitrate — o que importa muito para texto em tela compartilhada.
-   */
-  preferVideoCodecs(): void {
-    if (this.closed) return;
-    try {
-      const capabilities = RTCRtpReceiver.getCapabilities('video');
-      if (!capabilities) return;
-
-      const rank = (mime: string): number => {
-        const name = mime.toLowerCase();
-        if (name.includes('av1')) return 0;
-        if (name.includes('vp9')) return 1;
-        if (name.includes('vp8')) return 2;
-        return 3;
-      };
-      const ordered = [...capabilities.codecs].sort(
-        (a, b) => rank(a.mimeType) - rank(b.mimeType),
-      );
-
-      for (const transceiver of this.pc.getTransceivers()) {
-        if (transceiver.sender.track?.kind === 'video' && transceiver.setCodecPreferences) {
-          transceiver.setCodecPreferences(ordered);
-        }
-      }
-    } catch (error) {
-      console.warn('[rtc] não deu para escolher o codec de vídeo', error);
-    }
+  private tuneScreenReceiver(receiver: RTCRtpReceiver): void {
+    if (receiver.track.kind !== 'video' || !('jitterBufferTarget' in receiver)) return;
+    // Mais quadros em reserva absorvem variações de chegada, ao custo de atraso.
+    receiver.jitterBufferTarget = runtime.performanceMode ? 45 : 100;
   }
 
   removeSender(sender: RTCRtpSender): void {
@@ -224,11 +256,22 @@ export class PeerLink {
     }
   }
 
-  async handleSignal(signal: IncomingSignal): Promise<void> {
+  handleSignal(signal: IncomingSignal): Promise<void> {
+    this.signaling = this.signaling.then(() => this.applySignal(signal)).catch(error => {
+      console.warn('[rtc] falha ao processar sinal', error);
+    });
+    return this.signaling;
+  }
+
+  private async applySignal(signal: IncomingSignal): Promise<void> {
     if (this.closed) return;
 
     if (signal.kind === 'ice') {
-      if (!signal.candidate) return;
+      if (!signal.candidate || this.ignoreOffer) return;
+      if (!this.pc.remoteDescription) {
+        if (this.pendingIce.length < 256) this.pendingIce.push(signal.candidate);
+        return;
+      }
       try {
         await this.pc.addIceCandidate(signal.candidate as RTCIceCandidateInit);
       } catch (error) {
@@ -253,6 +296,9 @@ export class PeerLink {
       this.settingRemoteAnswer = description.type === 'answer';
       await this.pc.setRemoteDescription(description as RTCSessionDescriptionInit);
       this.settingRemoteAnswer = false;
+      for (const candidate of this.pendingIce.splice(0)) {
+        await this.pc.addIceCandidate(candidate).catch(() => undefined);
+      }
 
       if (description.type === 'offer') {
         await this.pc.setLocalDescription();
@@ -268,6 +314,9 @@ export class PeerLink {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    window.clearTimeout(this.recoveryTimer);
+    this.pendingIce = [];
+    this.offRuntimeChange();
     this.tuned.clear();
     this.tuning.clear();
     this.pc.onnegotiationneeded = null;

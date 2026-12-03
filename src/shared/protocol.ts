@@ -11,6 +11,7 @@ export interface Participant {
   id: string;
   username: string;
   isHost: boolean;
+  clipBuffer?: boolean;
 }
 
 /**
@@ -29,6 +30,12 @@ export interface Attachment {
   dataUrl?: string;
 }
 
+export interface ChatQuote {
+  id: string;
+  username: string;
+  text: string;
+}
+
 export interface ChatMessage {
   id: string;
   fromId: string;
@@ -36,6 +43,7 @@ export interface ChatMessage {
   text: string;
   ts: number;
   attachment?: Attachment;
+  reply?: ChatQuote;
 }
 
 /** Descrição de sessão WebRTC. Tipado de forma estrutural para que o processo
@@ -60,6 +68,10 @@ export type RtcChannel = 'voice' | 'screen';
 /** Dono de cada `MediaStream` que o host repassa. Como o áudio de todos chega
  *  ao convidado por uma única conexão (a do host), sem este mapa não há como
  *  saber de quem é cada faixa — é o que permite o indicador de "falando". */
+export type ScreenPointerMessage =
+  | { action: 'permission'; streamId: string; allowed: boolean }
+  | { action: 'point' | 'mark'; streamId: string; x: number; y: number };
+
 export interface StreamOwner {
   streamId: string;
   ownerId: string;
@@ -83,11 +95,23 @@ export interface RoomFeatures {
   managedIce?: RTCIceServer[];
 }
 
+export interface HistoryQuery { text: string; anchor?: string }
+export interface HistoryPage { messages: ChatMessage[]; since: number }
+
+export function matchesHistory(message: ChatMessage, term: string): boolean {
+  const normalize = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
+  const query = normalize(term.trim());
+  return query.length > 0 && (normalize(message.text).includes(query) || normalize(message.username).includes(query));
+}
+
 export type ClientMessage =
+  | { type: 'room:clip-buffer'; active: boolean }
+  | { type: 'chat:search'; requestId: string; query: HistoryQuery }
   | { type: 'join'; token: string; username: string; protocol?: number }
   | {
       type: 'chat:send';
       text: string;
+      replyTo?: string;
       /** Imagem já comprimida pelo remetente. */
       attachment?: { name: string; mimeType: string; dataUrl: string; width: number; height: number };
     }
@@ -97,6 +121,8 @@ export type ClientMessage =
   | { type: 'rtc:answer'; targetId: string; channel: RtcChannel; sdp: SessionDescription }
   | { type: 'rtc:ice'; targetId: string; channel: RtcChannel; candidate: IceCandidate }
   | { type: 'screenshare:start' }
+  | { type: 'rtc:view'; targetId: string; channel: 'screen'; unwatched: string[]; audioOnly?: string[] }
+  | { type: 'rtc:pointer'; targetId: string; channel: 'screen'; pointer: ScreenPointerMessage }
   | { type: 'screenshare:stop' }
   | { type: 'leave' };
 
@@ -105,6 +131,9 @@ export type ClientMessage =
 // ---------------------------------------------------------------------------
 
 export type ServerMessage =
+  | { type: 'room:kicked'; reason: string }
+  | { type: 'chat:pin'; message: ChatQuote | null }
+  | { type: 'chat:results'; requestId: string; page: HistoryPage }
   | {
       type: 'join:accepted';
       selfId: string;
@@ -132,6 +161,8 @@ export type ServerMessage =
   | { type: 'rtc:ice'; fromId: string; channel: RtcChannel; candidate: IceCandidate }
   | { type: 'rtc:streams'; fromId: string; channel: RtcChannel; streams: StreamOwner[] }
   | { type: 'screenshare:started'; fromId: string }
+  | { type: 'rtc:view'; fromId: string; channel: 'screen'; unwatched: string[]; audioOnly?: string[] }
+  | { type: 'rtc:pointer'; fromId: string; channel: 'screen'; pointer: ScreenPointerMessage }
   | { type: 'screenshare:stopped'; fromId: string };
 
 export type AnyMessage = ClientMessage | ServerMessage;

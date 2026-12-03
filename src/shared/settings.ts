@@ -25,7 +25,10 @@ export type VoiceMode = 'open' | 'ptt';
  */
 export type NoiseSuppressionLevel = 'off' | 'light' | 'medium' | 'max';
 
+export type MicrophoneProfile = Pick<AudioSettings, 'inputVolume' | 'noiseSuppressionLevel'>;
+
 export interface AudioSettings {
+  microphoneProfiles: Record<string, MicrophoneProfile>;
   /** `deviceId` do microfone; vazio = o padrão do sistema. */
   inputDeviceId: string;
   /** `deviceId` da saída; vazio = o padrão do sistema. */
@@ -55,6 +58,7 @@ export interface ShortcutSettings {
 }
 
 export interface ScreenSettings {
+  speechDuckingPercent: number;
   defaultPreset: SharePresetId;
   /** Teto de banda por tela enviada, em Mbps. */
   maxBitrateMbps: number;
@@ -213,6 +217,8 @@ export interface LastSession {
 }
 
 export interface AppSettings {
+  performanceMode: boolean;
+  clipBufferSeconds: 0 | 30 | 60;
   /** Nome que já vem preenchido nas telas de criar/entrar. */
   username: string;
   /** Últimos servidores em que entrou, do mais recente para o mais antigo. */
@@ -255,6 +261,7 @@ export const DEFAULT_PEER_SETTINGS: PeerSettings = {
 
 export const DEFAULT_SETTINGS: Settings = {
   audio: {
+    microphoneProfiles: {},
     inputDeviceId: '',
     outputDeviceId: '',
     inputVolume: 100,
@@ -281,10 +288,10 @@ export const DEFAULT_SETTINGS: Settings = {
     global: true,
   },
   screen: {
+    speechDuckingPercent: 0,
     defaultPreset: 'fluid',
-    // 1080p60 nítido não cabe em 6 Mbps; com teto baixo o encoder devolve a
-    // diferença em borrão, que era metade da queixa de qualidade.
-    maxBitrateMbps: 10,
+    // Cada preset aplica seu próprio limite dentro deste teto.
+    maxBitrateMbps: 32,
     showCursor: true,
     pauseVideoWhenHidden: true,
     throttleWhenHidden: false,
@@ -313,6 +320,8 @@ export const DEFAULT_SETTINGS: Settings = {
     approval: 'auto',
   },
   app: {
+    performanceMode: true,
+    clipBufferSeconds: 0,
     username: '',
     recentServers: [],
     lastSession: null,
@@ -334,7 +343,7 @@ export function mergeSettings(stored: unknown): Settings {
     audio: migrateAudio(source.audio),
     chat: { ...DEFAULT_SETTINGS.chat, ...(source.chat ?? {}) },
     shortcuts: { ...DEFAULT_SETTINGS.shortcuts, ...(source.shortcuts ?? {}) },
-    screen: migrateScreen(source.screen),
+    screen: { ...DEFAULT_SETTINGS.screen, ...(source.screen ?? {}) },
     notifications: { ...DEFAULT_SETTINGS.notifications, ...(source.notifications ?? {}) },
     network: {
       ...DEFAULT_SETTINGS.network,
@@ -346,6 +355,9 @@ export function mergeSettings(stored: unknown): Settings {
     app: {
       ...DEFAULT_SETTINGS.app,
       ...(source.app ?? {}),
+      performanceMode: typeof source.app?.performanceMode === 'boolean'
+        ? source.app.performanceMode : DEFAULT_SETTINGS.app.performanceMode,
+      clipBufferSeconds: source.app?.clipBufferSeconds === 30 || source.app?.clipBufferSeconds === 60 ? source.app.clipBufferSeconds : 0,
       lastSession: migrateLastSession(source.app?.lastSession),
     },
     peers: { ...(source.peers ?? {}) },
@@ -367,6 +379,19 @@ function migrateLastSession(stored: LastSession | null | undefined): LastSession
 /** Os únicos valores que o resto do código sabe tratar. */
 const NOISE_LEVELS: readonly NoiseSuppressionLevel[] = ['off', 'light', 'medium', 'max'];
 
+export function updateAudioSettings(current: AudioSettings, patch: Partial<AudioSettings> = {}): AudioSettings {
+  const next = { ...current, ...patch };
+  const profiles = { ...current.microphoneProfiles };
+  if (next.inputDeviceId !== current.inputDeviceId) {
+    profiles[current.inputDeviceId] = { inputVolume: current.inputVolume, noiseSuppressionLevel: current.noiseSuppressionLevel };
+    const profile = profiles[next.inputDeviceId] ?? DEFAULT_SETTINGS.audio;
+    next.inputVolume = patch.inputVolume ?? profile.inputVolume;
+    next.noiseSuppressionLevel = patch.noiseSuppressionLevel ?? profile.noiseSuppressionLevel;
+  }
+  profiles[next.inputDeviceId] = { inputVolume: next.inputVolume, noiseSuppressionLevel: next.noiseSuppressionLevel };
+  return { ...next, microphoneProfiles: profiles };
+}
+
 function migrateAudio(stored: Partial<AudioSettings> | undefined): AudioSettings {
   const source = (stored ?? {}) as Partial<AudioSettings> & { noiseSuppression?: boolean };
   const audio: AudioSettings = { ...DEFAULT_SETTINGS.audio, ...source };
@@ -381,6 +406,13 @@ function migrateAudio(stored: Partial<AudioSettings> | undefined): AudioSettings
   // de abrir, reportado como um erro genérico de captura.
   if (!NOISE_LEVELS.includes(audio.noiseSuppressionLevel)) {
     audio.noiseSuppressionLevel = DEFAULT_SETTINGS.audio.noiseSuppressionLevel;
+  }
+  const profiles = audio.microphoneProfiles;
+  audio.microphoneProfiles = {};
+  for (const [id, profile] of Object.entries(profiles ?? {})) {
+    if (profile && Number.isFinite(profile.inputVolume) && NOISE_LEVELS.includes(profile.noiseSuppressionLevel)) {
+      audio.microphoneProfiles[id] = { inputVolume: Math.max(0, Math.min(200, profile.inputVolume)), noiseSuppressionLevel: profile.noiseSuppressionLevel };
+    }
   }
   return audio;
 }
@@ -435,24 +467,6 @@ export function buildIceServers(network: NetworkSettings, fallback: IceServerSet
   }
 
   return list;
-}
-
-/**
- * O teto de banda subiu junto com o preset padrão (6 -> 10 Mbps): 1080p60 não
- * cabe em 6 Mbps, e o teto é aplicado por cima do preset. Quem já tinha o app
- * instalado carrega o 6 salvo em disco e receberia a resolução nova espremida
- * no limite velho - exatamente o borrão que essa mudança veio consertar. Só o
- * valor que era o padrão antigo sobe; quem escolheu outro número escolheu.
- */
-const OLD_DEFAULT_SCREEN_MBPS = 6;
-
-function migrateScreen(stored: Partial<ScreenSettings> | undefined): ScreenSettings {
-  const screen: ScreenSettings = { ...DEFAULT_SETTINGS.screen, ...(stored ?? {}) };
-
-  if (screen.maxBitrateMbps === OLD_DEFAULT_SCREEN_MBPS) {
-    screen.maxBitrateMbps = DEFAULT_SETTINGS.screen.maxBitrateMbps;
-  }
-  return screen;
 }
 
 /** Ajustes de uma pessoa, já com os padrões aplicados. */

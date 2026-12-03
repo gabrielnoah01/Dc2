@@ -1,4 +1,6 @@
-import { BrowserWindow, ipcMain } from 'electron';
+import { isMainWindow } from '../window';
+import { BrowserWindow, dialog, ipcMain } from 'electron';
+import { writeFile } from 'node:fs/promises';
 import { listScreenSources, selectScreenSource } from '../screenSource';
 import { checkForUpdates, checkForUpdatesInBackground, getUpdateStatus, installUpdate } from '../updater';
 import { loadSettings, resetSettings, updateSettings } from '../settings';
@@ -15,6 +17,7 @@ import {
   pruneEmptyConversations,
   pruneMessages,
   recentMessages,
+  searchConversation,
 } from '../chatStore';
 import { notifyChat, notifyMutedSpeech } from '../notify';
 import { registerShortcuts } from '../shortcuts';
@@ -44,7 +47,8 @@ import {
 } from '../../shared/ipc';
 import type { LastSession } from '../../shared/settings';
 import { DOMAIN_RELAY_HOST } from '../../shared/domainRelay';
-import { ChatMessage, Participant, RoomFeatures, ServerMessage } from '../../shared/protocol';
+import { randomUUID } from 'node:crypto';
+import { type HistoryPage, type HistoryQuery, ChatMessage, ChatQuote, Participant, RoomFeatures, ServerMessage } from '../../shared/protocol';
 import {
   InviteInfo,
   buildInviteCode,
@@ -59,9 +63,22 @@ interface Session {
   host?: HostServer;
   guest?: GuestClient;
   relay?: DomainHostRelay;
+  retiredRelays?: Set<DomainHostRelay>;
+  inviteUpdate?: ConnectionUpdate;
+  rotating?: boolean;
+  getPin?: () => ChatQuote | null;
 }
 
 let session: Session | null = null;
+const searches = new Map<string, (page?: HistoryPage) => void>();
+
+function searchSaved(query: HistoryQuery, since: number, firstId?: string | null): Promise<HistoryPage> {
+  const chat = loadSettings().chat;
+  const cutoff = chat.retentionDays > 0 ? Math.max(since, Date.now() - chat.retentionDays * 86_400_000) : since;
+  if (!chat.saveHistory || chat.retentionDays === 0) return Promise.resolve({ since: cutoff, messages: [] });
+  return searchConversation(query, cutoff, cutoff === since ? firstId : undefined);
+}
+
 
 // ---------------------------------------------------------------------------
 // Volta automática depois de uma queda
@@ -342,7 +359,7 @@ function rejoin(invite: string, username: string): Promise<ActionResult<JoinServ
 }
 
 function broadcastToRenderer(channel: string, payload: unknown): void {
-  for (const window of BrowserWindow.getAllWindows()) {
+  for (const window of BrowserWindow.getAllWindows().filter(isMainWindow)) {
     // A janela pode ser destruída entre a checagem e o envio; e um payload que
     // o Electron não consiga serializar lançaria daqui de dentro.
     try {
@@ -371,15 +388,64 @@ export function registerIpcHandlers(): void {
   );
   ipcMain.handle(IPC.forgetLastSession, () => forgetLastSession());
   ipcMain.handle(IPC.sendChat, (_event, payload: ChatPayload) => sendChat(payload));
+  ipcMain.handle(IPC.saveClip, async (event, kind: 'voice' | 'screen', data: ArrayBuffer): Promise<ActionResult<boolean>> => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window || !isMainWindow(window) || !session || !(data instanceof ArrayBuffer) ||
+        data.byteLength < 4 || data.byteLength > 18 * 1024 * 1024 || (kind !== 'voice' && kind !== 'screen')) {
+      return { ok: false, error: 'Clipe inválido.' };
+    }
+    const bytes = Buffer.from(data);
+    if (bytes.readUInt32BE() !== 0x1a45dfa3) return { ok: false, error: 'O formato do clipe não foi reconhecido.' };
+    try {
+      const now = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
+      const name = kind === 'voice' ? 'voz' : 'tela';
+      const result = await dialog.showSaveDialog(window, {
+        title: 'Salvar clipe', defaultPath: 'Only-' + name + '-' + now + '.webm',
+        filters: [{ name: 'WebM', extensions: ['webm'] }],
+      });
+      if (result.canceled || !result.filePath) return { ok: true, data: false };
+      await writeFile(result.filePath, bytes);
+      return { ok: true, data: true };
+    } catch {
+      return { ok: false, error: 'Não foi possível salvar o clipe.' };
+    }
+  });
+  ipcMain.handle(IPC.setClipBuffer, (event, active: boolean) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (typeof active !== 'boolean' || !window || !isMainWindow(window)) return;
+    if (session?.host) session.host.setHostClipBuffer(active);
+    else session?.guest?.send({ type: 'room:clip-buffer', active });
+  });
+  ipcMain.handle(IPC.getPin, () => session?.host?.pinnedMessage ?? session?.getPin?.() ?? null);
+  ipcMain.handle(IPC.setPin, async (_event, id: string | null) =>
+    (await session?.host?.setPin(id).catch(() => false)) ?? false);
+  ipcMain.handle(IPC.kick, (_event, id: string) => session?.host?.kick(id) ?? false);
+  ipcMain.handle(IPC.rotateInvite, () => rotateInvite());
   ipcMain.handle(IPC.notifyMutedSpeech, (event) => {
     const window = BrowserWindow.fromWebContents(event.sender);
     return session && window && !window.isDestroyed() ? notifyMutedSpeech(window) : false;
   });
+  ipcMain.handle(IPC.searchChat, async (_event, query: HistoryQuery): Promise<HistoryPage> => {
+    if (!session || (!query?.text?.trim() && !query?.anchor)) return { messages: [], since: 0 };
+    if (session.role === 'host') return searchSaved(query, 0);
+    const guest = session.guest;
+    if (!guest) return { messages: [], since: 0 };
+    const id = randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => searches.get(id)?.(), 4500);
+      searches.set(id, page => {
+        clearTimeout(timer);
+        searches.delete(id);
+        if (page) resolve(page); else reject(new Error('Histórico remoto indisponível.'));
+      });
+      guest.send({ type: 'chat:search', requestId: id, query });
+    });
+  });
   ipcMain.handle(IPC.sendSignal, (_event, payload: SignalPayload) => sendSignal(payload));
   ipcMain.handle(IPC.setScreenShare, (_event, active: boolean) => setScreenShare(active));
   ipcMain.handle(IPC.getScreenSources, () => getScreenSources());
-  ipcMain.handle(IPC.selectScreenSource, (_event, sourceId: string) =>
-    selectScreenSource(sourceId),
+  ipcMain.handle(IPC.selectScreenSource, (_event, sourceId: string, includeAudio?: boolean) =>
+    selectScreenSource(sourceId, includeAudio === true),
   );
   ipcMain.handle(IPC.checkUpdate, () => checkForUpdates());
   ipcMain.handle(IPC.getUpdateStatus, () => getUpdateStatus());
@@ -461,7 +527,7 @@ async function startHostSession(options: CreateServerOptions): Promise<ActionRes
   let relay: DomainHostRelay | undefined;
   const features = () => ({
     ...currentFeatures(),
-    ...(relay?.iceServers.length ? { managedIce: relay.iceServers } : {}),
+    ...((session?.relay ?? relay)?.iceServers.length ? { managedIce: (session?.relay ?? relay)?.iceServers } : {}),
   });
 
   // Abre (ou cria) a conversa antes do servidor subir: quem entrar já encontra
@@ -479,6 +545,7 @@ async function startHostSession(options: CreateServerOptions): Promise<ActionRes
       broadcastToRenderer(IPC_EVENT.chat, message);
       notifyChat(message, host.hostId);
     },
+    onPin: message => broadcastToRenderer(IPC_EVENT.pin, message),
     onSignal: (message) => broadcastToRenderer(IPC_EVENT.signal, toIncomingSignal(message)),
     onScreenShare: (sharerIds) => broadcastToRenderer(IPC_EVENT.screenShare, sharerIds),
     onJoinRequests: (requests) => broadcastToRenderer(IPC_EVENT.joinRequests, requests),
@@ -486,6 +553,7 @@ async function startHostSession(options: CreateServerOptions): Promise<ActionRes
   }, {
     // Com a gravação desligada, a sala funciona igual — só não deixa rastro.
     persist: (message) => (loadSettings().chat.saveHistory ? appendMessage(message) : message),
+    search: searchSaved,
     history: () => recentMessages(loadSettings().chat.historyOnJoin),
     attachment: (messageId) => attachmentDataUrl(messageId),
   }, () => loadSettings().security.approval, features);
@@ -500,8 +568,8 @@ async function startHostSession(options: CreateServerOptions): Promise<ActionRes
   if (options.useDomain) {
     try {
       relay = await DomainHostRelay.create(createRelayKey(), token, options.port, (online) => {
-        if (session?.host !== host || !relay) return;
-        broadcastToRenderer(IPC_EVENT.connection, domainConnection(relay.room, token, online));
+        if (session?.host !== host || !relay || session.relay !== relay) return;
+        publishConnection(domainConnection(relay.room, host.inviteToken, online));
         if (online) broadcastToRenderer(IPC_EVENT.managedIce, relay.iceServers);
       });
       await relay.connect();
@@ -535,7 +603,7 @@ async function startHostSession(options: CreateServerOptions): Promise<ActionRes
   // A sala abre na hora com o link de rede local, que já basta para o caso mais
   // comum. UPnP e IP público levam segundos e chegam depois, por evento — antes
   // isso segurava a tela por até 8s à toa.
-  if (!relay) void resolveNetworkInBackground(host, options.port, token);
+  if (!relay) void resolveNetworkInBackground(host, options.port);
 
   return {
     ok: true,
@@ -557,6 +625,63 @@ async function startHostSession(options: CreateServerOptions): Promise<ActionRes
   };
 }
 
+function publishConnection(update: ConnectionUpdate): void {
+  if (session?.host) session.inviteUpdate = update;
+  broadcastToRenderer(IPC_EVENT.connection, update);
+}
+
+async function rotateInvite(): Promise<ActionResult<null>> {
+  const current = session;
+  const host = current?.host;
+  if (!current || !host || plan?.role !== 'host' || current.rotating) {
+    return { ok: false, error: 'A troca de convite não está disponível agora.' };
+  }
+  const port = plan.port;
+  const token = current.relay ? createRelayKey() : generateToken();
+  const localInviteCode = buildInviteCode({ host: resolveLocalIp() ?? '127.0.0.1', port, token });
+  current.rotating = true;
+  let replacement: DomainHostRelay | undefined;
+  try {
+    const previous = current.relay;
+    if (previous) {
+      replacement = await DomainHostRelay.create(createRelayKey(), token, port, online => {
+        if (session !== current || !replacement || current.relay !== replacement) return;
+        publishConnection({ ...domainConnection(replacement.room, host.inviteToken, online), localInviteCode });
+        if (online) broadcastToRenderer(IPC_EVENT.managedIce, replacement.iceServers);
+      });
+      await replacement.connect();
+      if (session !== current) {
+        await replacement.stop();
+        return { ok: false, error: 'A sala foi encerrada.' };
+      }
+      host.rotateToken(token);
+      current.relay = replacement;
+      const retired = current.retiredRelays ??= new Set();
+      retired.add(previous);
+      previous.retire(() => retired.delete(previous));
+      publishConnection({ ...domainConnection(replacement.room, token, true), localInviteCode });
+      broadcastToRenderer(IPC_EVENT.managedIce, replacement.iceServers);
+    } else {
+      host.rotateToken(token);
+      const update = current.inviteUpdate;
+      const parsed = update?.inviteCode ? parseInvite(update.inviteCode) : null;
+      const invite = parsed ? { ...parsed, token } : null;
+      publishConnection({
+        ...(update ?? { publicIp: null, portStatus: 'checking' }),
+        localInviteCode,
+        inviteCode: invite ? buildInviteCode(invite) : null,
+        inviteUrl: invite ? buildInviteUrl(invite) : null,
+      });
+    }
+    return { ok: true, data: null };
+  } catch {
+    await replacement?.stop();
+    return { ok: false, error: 'Não foi possível gerar um novo convite.' };
+  } finally {
+    current.rotating = false;
+  }
+}
+
 function domainConnection(room: string, token: string, online: boolean): ConnectionUpdate {
   const invite = { host: DOMAIN_RELAY_HOST, port: 443, secure: true, relayRoom: room, token };
   return {
@@ -568,7 +693,7 @@ function domainConnection(room: string, token: string, online: boolean): Connect
 }
 
 /** Descobre acesso pela internet sem segurar a abertura da sala. */
-async function resolveNetworkInBackground(host: HostServer, port: number, token: string): Promise<void> {
+async function resolveNetworkInBackground(host: HostServer, port: number): Promise<void> {
   const { network } = loadSettings();
   const [mapping, publicIp] = await Promise.all([
     network.useUpnp
@@ -606,7 +731,8 @@ async function resolveNetworkInBackground(host: HostServer, port: number, token:
     ? `porta aberta no roteador ${mapping.routerExternalIp}, mas a internet chega por ${publicIp} — há outro roteador na frente`
     : mapping.detail;
 
-  broadcastToRenderer(IPC_EVENT.connection, {
+  const token = host.inviteToken;
+  publishConnection({
     inviteCode: directWorks && externalIp ? buildInviteCode({ host: externalIp, port, token }) : null,
     inviteUrl: directWorks && externalIp ? buildInviteUrl({ host: externalIp, port, token }) : null,
     publicIp: externalIp,
@@ -616,7 +742,7 @@ async function resolveNetworkInBackground(host: HostServer, port: number, token:
   });
 
   if (directWorks || !network.useTunnel) return;
-  await openTunnelFallback(port, token, externalIp, mapping.behindCarrierNat);
+  await openTunnelFallback(port, host, externalIp, mapping.behindCarrierNat);
 }
 
 /**
@@ -626,7 +752,7 @@ async function resolveNetworkInBackground(host: HostServer, port: number, token:
  */
 async function openTunnelFallback(
   port: number,
-  token: string,
+  host: HostServer,
   publicIp: string | null,
   behindCarrierNat: boolean | undefined,
 ): Promise<void> {
@@ -659,10 +785,11 @@ async function openTunnelFallback(
   }
 
   if (!hostname) {
-    broadcastToRenderer(IPC_EVENT.connection, {
+    publishConnection({
       inviteCode: null,
       inviteUrl: null,
       portStatus: 'closed',
+      publicIp,
       portMappingDetail: behindCarrierNat
         ? 'sua operadora usa CGNAT e a ponte de internet não subiu — pela internet, só com a porta liberada por outro caminho'
         : 'não consegui abrir a porta nem subir a ponte de internet',
@@ -671,7 +798,8 @@ async function openTunnelFallback(
     return;
   }
 
-  broadcastToRenderer(IPC_EVENT.connection, {
+  const token = host.inviteToken;
+  publishConnection({
     inviteCode: buildInviteCode({ host: hostname, port, token, secure: true }),
     inviteUrl: buildInviteUrl({ host: hostname, port, token, secure: true }),
     publicIp,
@@ -716,6 +844,7 @@ async function startGuestSession(
   const mine = generation + 1;
 
   let accepted: Extract<ServerMessage, { type: 'join:accepted' }> | null = null;
+  let pin: ChatQuote | null = null;
   // O convidado acompanha quem está compartilhando; o host manda só as mudanças.
   const sharers = new Set<string>();
 
@@ -745,9 +874,19 @@ async function startGuestSession(
           if (dropped) broadcastToRenderer(IPC_EVENT.screenShare, [...sharers]);
           break;
         }
+        case 'room:kicked':
+          handleDrop(message.reason, mine, true);
+          break;
+        case 'chat:pin':
+          pin = message.message;
+          broadcastToRenderer(IPC_EVENT.pin, pin);
+          break;
         case 'chat:broadcast':
           broadcastToRenderer(IPC_EVENT.chat, message.message);
           notifyChat(message.message, accepted?.selfId ?? null);
+          break;
+        case 'chat:results':
+          if (mine === generation && Array.isArray(message.page?.messages)) searches.get(message.requestId)?.(message.page);
           break;
         case 'chat:history':
           broadcastToRenderer(IPC_EVENT.history, message.messages);
@@ -762,6 +901,8 @@ async function startGuestSession(
         case 'rtc:answer':
         case 'rtc:ice':
         case 'rtc:streams':
+        case 'rtc:pointer':
+        case 'rtc:view':
           broadcastToRenderer(IPC_EVENT.signal, toIncomingSignal(message));
           break;
         case 'screenshare:started':
@@ -784,7 +925,7 @@ async function startGuestSession(
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 
-  session = { role: 'guest', guest };
+  session = { role: 'guest', guest, getPin: () => pin };
   generation = mine;
 
   if (!accepted) {
@@ -806,6 +947,7 @@ async function startGuestSession(
       selfId,
       participants: participants ?? [],
       screenSharerIds: screenSharerIds ?? [],
+      secureChat: !!(invite.secure || invite.relayRoom),
       features,
     },
   };
@@ -815,11 +957,12 @@ async function startGuestSession(
 // Ações comuns
 // ---------------------------------------------------------------------------
 
-function sendChat(payload: ChatPayload): void {
+async function sendChat(payload: ChatPayload): Promise<void> {
   if (!session) return;
   const { text, attachment } = normalizeChatPayload(payload);
-  if (session.role === 'host') session.host?.sendChatFromHost(text, attachment);
-  else session.guest?.send({ type: 'chat:send', text, attachment });
+  const replyTo = typeof payload === 'object' ? payload.replyTo : undefined;
+  if (session.role === 'host') await session.host?.sendChatFromHost(text, attachment, replyTo);
+  else session.guest?.send({ type: 'chat:send', text, attachment, replyTo });
 }
 
 /**
@@ -885,7 +1028,19 @@ function stopRetentionTimer(): void {
 
 function sendSignal(payload: SignalPayload): void {
   if (!session) return;
-  const { targetId, channel, sdp, candidate, streams } = payload;
+  const { targetId, channel, sdp, candidate, streams, unwatched, audioOnly } = payload;
+  if (channel === 'screen' && payload.pointer) {
+    const point = { type: 'rtc:pointer', channel, pointer: payload.pointer } as const;
+    if (session.role === 'guest') session.guest?.send({ ...point, targetId });
+    else if (session.host) session.host.sendSignal(targetId, { ...point, fromId: session.host.hostId });
+    return;
+  }
+  if (channel === 'screen' && unwatched) {
+    const view = { type: 'rtc:view', channel, unwatched, ...(audioOnly?.length ? { audioOnly } : {}) } as const;
+    if (session.role === 'guest') session.guest?.send({ ...view, targetId });
+    else if (session.host) session.host.sendSignal(targetId, { ...view, fromId: session.host.hostId });
+    return;
+  }
 
   if (session.role === 'guest') {
     // Convidado não repassa mídia de ninguém, então nunca envia mapa de streams.
@@ -915,12 +1070,14 @@ function getScreenSources(): Promise<ScreenSource[]> {
 
 /** Encerra tudo: sockets fechados e porta UPnP desmapeada. */
 export async function disposeSession(): Promise<void> {
+  for (const finish of searches.values()) finish();
   const current = session;
   session = null;
   if (!current) return;
 
   if (current.role === 'host') {
-    await Promise.all([current.relay?.stop(), current.host?.stop()]);
+    await Promise.all([current.relay?.stop(), current.host?.stop(),
+      ...Array.from(current.retiredRelays ?? [], relay => relay.stop())]);
     stopRetentionTimer();
     closeConversation();
     if (!current.relay) await Promise.all([unmapPort(), stopTunnel()]);
@@ -934,6 +1091,10 @@ export async function disposeSession(): Promise<void> {
 function toIncomingSignal(
   message: Extract<ServerMessage, { type: `rtc:${string}` }>,
 ): IncomingSignal {
+  if (message.type === 'rtc:pointer') return { fromId: message.fromId, channel: 'screen', kind: 'pointer', pointer: message.pointer };
+  if (message.type === 'rtc:view') {
+    return { fromId: message.fromId, channel: 'screen', kind: 'view', unwatched: message.unwatched, audioOnly: message.audioOnly };
+  }
   if (message.type === 'rtc:streams') {
     return {
       fromId: message.fromId,
@@ -977,4 +1138,4 @@ type OutgoingAttachment = {
   height: number;
 };
 
-type ChatPayload = string | { text?: string; attachment?: OutgoingAttachment };
+type ChatPayload = string | { text?: string; attachment?: OutgoingAttachment; replyTo?: string };

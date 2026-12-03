@@ -2,7 +2,7 @@ import { BrowserWindow, Notification } from 'electron';
 import type { NotificationConstructorOptions } from 'electron';
 import { APP_NAME } from '../shared/constants';
 import { loadSettings } from './settings';
-import { revealWindow } from './window';
+import { isMainWindow, revealWindow } from './window';
 import type { ChatMessage } from '../shared/protocol';
 
 /**
@@ -20,7 +20,7 @@ export function notifyChat(message: ChatMessage, selfId: string | null): void {
   const { notifications } = loadSettings();
   if (!notifications.desktopOnMessage) return;
 
-  const window = BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
+  const window = BrowserWindow.getAllWindows().filter(isMainWindow).find((candidate) => !candidate.isDestroyed());
   if (notifications.onlyWhenUnfocused && window && isForeground(window)) return;
 
   showDesktopNotification(window, {
@@ -42,7 +42,7 @@ export function notifyMutedSpeech(window: BrowserWindow): boolean {
 }
 
 export function notifyUpdate(version: string | undefined, portable: boolean): void {
-  const window = BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
+  const window = BrowserWindow.getAllWindows().filter(isMainWindow).find((candidate) => !candidate.isDestroyed());
   if (!window || isForeground(window)) return;
   showDesktopNotification(window, {
     title: portable ? 'Only · Nova versão disponível' : 'Only · Atualização pronta',
@@ -60,7 +60,7 @@ function showDesktopNotification(window: BrowserWindow | undefined, options: Not
   try {
     const notification = new Notification(options);
     notification.on('click', () => {
-      const target = window ?? BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
+      const target = window ?? BrowserWindow.getAllWindows().filter(isMainWindow).find((candidate) => !candidate.isDestroyed());
       if (target) revealWindow(target);
     });
     notification.show();

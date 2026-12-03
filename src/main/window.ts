@@ -1,7 +1,13 @@
 import { app, BrowserWindow, shell } from 'electron';
 import { join } from 'node:path';
 import { APP_NAME } from '../shared/constants';
-import { IPC_EVENT, type WindowActivityState } from '../shared/ipc';
+import { IPC, IPC_EVENT, type WindowActivityState } from '../shared/ipc';
+
+const floatingWindows = new WeakSet<BrowserWindow>();
+
+export function isMainWindow(window: BrowserWindow): boolean {
+  return !floatingWindows.has(window);
+}
 
 const isDev = process.env.NODE_ENV === 'development';
 
@@ -60,8 +66,29 @@ export function createMainWindow(): BrowserWindow {
   reportActivity(window);
 
   // Links externos abrem no navegador, nunca dentro do app.
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+  let floating: BrowserWindow | null = null;
+  window.webContents.ipc.handle(IPC.floatOnTop, (_event, value: boolean) => {
+    if (floating && !floating.isDestroyed()) floating.setAlwaysOnTop(value === true);
+  });
+  window.webContents.on('did-create-window', (child, details) => {
+    if (details.frameName !== 'only-screen-view') return;
+    floating = child;
+    floatingWindows.add(child);
+    child.removeMenu();
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    child.webContents.on('will-navigate', event => event.preventDefault());
+    child.on('closed', () => { if (floating === child) floating = null; });
+  });
+  window.on('closed', () => { if (floating && !floating.isDestroyed()) floating.close(); });
+  window.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (url === 'about:blank' && frameName === 'only-screen-view') {
+      return { action: 'allow', overrideBrowserWindowOptions: {
+        title: 'Tela compartilhada', width: 720, height: 440, minWidth: 360, minHeight: 240,
+        autoHideMenuBar: true, alwaysOnTop: true, backgroundColor: '#10121b',
+        webPreferences: { nodeIntegration: false, contextIsolation: true },
+      } };
+    }
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
 

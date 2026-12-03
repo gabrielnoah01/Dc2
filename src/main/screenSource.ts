@@ -1,5 +1,6 @@
 import { desktopCapturer, session as electronSession } from 'electron';
 import type { ScreenSource } from '../shared/ipc';
+import { supportsShareAudio } from './shareAudio';
 
 /**
  * Ponte entre o picker da UI e o `getDisplayMedia()` do renderer.
@@ -10,10 +11,10 @@ import type { ScreenSource } from '../shared/ipc';
  * `getDisplayMedia()` e o main responder qual fonte usar — que é exatamente o
  * que a UI escolheu no picker.
  */
-let pendingSourceId: string | null = null;
+let pendingSource: { id: string; includeAudio: boolean } | null = null;
 
-export function selectScreenSource(sourceId: string): boolean {
-  pendingSourceId = sourceId;
+export function selectScreenSource(sourceId: string, includeAudio = false): boolean {
+  pendingSource = { id: sourceId, includeAudio };
   return true;
 }
 
@@ -38,18 +39,24 @@ export async function listScreenSources(): Promise<ScreenSource[]> {
 /** Instala o handler na sessão da janela — precisa rodar antes do primeiro share. */
 export function registerDisplayMediaHandler(): void {
   electronSession.defaultSession.setDisplayMediaRequestHandler(
-    (_request, callback) => {
+    (request, callback) => {
+      const selected = pendingSource;
+      pendingSource = null;
       void desktopCapturer
         .getSources({ types: ['screen', 'window'] })
         .then((sources) => {
-          const chosen = sources.find((source) => source.id === pendingSourceId);
-          pendingSourceId = null;
+          const chosen = sources.find((source) => source.id === selected?.id);
           if (!chosen) {
             // Sem fonte armada, negar é melhor do que compartilhar algo aleatório.
             callback({ video: undefined });
             return;
           }
-          callback({ video: chosen });
+          // Electron 42 encaminha a string ao Chromium. Este dispositivo WASAPI
+          // exclui a reprodução do próprio app, incluindo as vozes da sala.
+          // A declaração do Electron só enumera os dois aliases públicos.
+          const audio = selected?.includeAudio && request.audioRequested && supportsShareAudio
+            ? 'loopbackWithoutChrome' as Electron.Streams['audio'] : undefined;
+          callback({ video: chosen, ...(audio ? { audio } : {}) });
         })
         .catch(() => callback({ video: undefined }));
     },

@@ -1,3 +1,4 @@
+import { isMainWindow } from './window';
 import { app, BrowserWindow, powerMonitor, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { IPC_EVENT, type UpdateStatus } from '../shared/ipc';
@@ -19,7 +20,7 @@ let stopSchedule: (() => void) | undefined;
 
 function publish(status: UpdateStatus): void {
   current = status;
-  for (const window of BrowserWindow.getAllWindows()) {
+  for (const window of BrowserWindow.getAllWindows().filter(isMainWindow)) {
     if (!window.isDestroyed()) window.webContents.send(IPC_EVENT.update, status);
   }
 

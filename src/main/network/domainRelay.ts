@@ -48,6 +48,8 @@ export class DomainHostRelay {
   private retryTimer: NodeJS.Timeout | undefined;
   private stopped = false;
   private established = false;
+  private retired = false;
+  private onDrained?: () => void;
   iceServers: RTCIceServer[] = [];
 
   private constructor(
@@ -99,7 +101,7 @@ export class DomainHostRelay {
         this.socket = null;
         this.clearPeers();
         if (!ready) reject(new Error(`não consegui abrir a sala em ${DOMAIN_RELAY_HOST}`));
-        if (this.stopped || !this.established) return;
+        if (this.stopped || this.retired || !this.established) return;
         if (ready) this.onStatus(false);
         this.retryTimer = setTimeout(() => void this.connect().catch(() => undefined), RETRY_MS);
       });
@@ -125,6 +127,20 @@ export class DomainHostRelay {
     });
   }
 
+  retire(onDrained: () => void): void {
+    this.retired = true;
+    this.onDrained = onDrained;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.drainIfEmpty();
+  }
+
+  private drainIfEmpty(): void {
+    if (!this.retired || this.peers.size || !this.onDrained) return;
+    const drained = this.onDrained;
+    this.onDrained = undefined;
+    void this.stop().finally(drained);
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -147,7 +163,8 @@ export class DomainHostRelay {
     if (!frame) return;
     const { kind, peer, payload } = frame;
     if (kind === RelayFrame.Open) {
-      this.openPeer(peer);
+      if (this.retired) this.send(RelayFrame.Close, peer);
+      else this.openPeer(peer);
       return;
     }
 
@@ -156,6 +173,7 @@ export class DomainHostRelay {
     if (kind === RelayFrame.Close) {
       this.peers.delete(peer);
       local.socket.terminate();
+      this.drainIfEmpty();
       return;
     }
 
@@ -193,6 +211,7 @@ export class DomainHostRelay {
     socket.on('close', () => {
       if (!this.peers.delete(peer)) return;
       this.send(RelayFrame.Close, peer);
+      this.drainIfEmpty();
     });
   }
 
@@ -203,6 +222,7 @@ export class DomainHostRelay {
   private clearPeers(): void {
     const peers = [...this.peers.values()];
     this.peers.clear();
+    if (!this.stopped) this.drainIfEmpty();
     for (const { socket } of peers) socket.terminate();
   }
 }

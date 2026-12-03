@@ -3,9 +3,11 @@ import { randomUUID } from 'node:crypto';
 import {
   Attachment,
   ClientMessage,
+  HistoryQuery, HistoryPage,
   ServerMessage,
   Participant,
   ChatMessage,
+  ChatQuote,
   RoomFeatures,
   parseMessage,
   serialize,
@@ -18,6 +20,7 @@ import {
   MAX_USERNAME_LENGTH,
   PROTOCOL_VERSION,
   ROOM_ENDED_CLOSE_CODE,
+  KICKED_CLOSE_CODE,
   ROOM_ENDED_REASON,
 } from '../../shared/constants';
 
@@ -26,6 +29,12 @@ interface Connection {
   socket: WebSocket;
   username: string;
   joined: boolean;
+  historySince: number;
+  firstHistoryId: string | null;
+  searching: boolean;
+  replying?: boolean;
+  quoteStart?: number;
+  clipBuffer?: boolean;
   /** Descarta quem abre o socket e some sem se apresentar. */
   joinTimer: NodeJS.Timeout | null;
   /**
@@ -53,6 +62,7 @@ export interface ChatArchive {
   persist(message: ChatMessage): ChatMessage;
   /** Últimas mensagens para quem acabou de entrar. */
   history(): ChatMessage[];
+  search(query: HistoryQuery, since: number, firstId: string | null): Promise<HistoryPage>;
   /** Imagem cheia de uma mensagem antiga, sob demanda. */
   attachment(messageId: string): string | null;
 }
@@ -60,6 +70,7 @@ export interface ChatArchive {
 export interface HostEvents {
   onParticipants(participants: Participant[]): void;
   onChat(message: ChatMessage): void;
+  onPin?(message: ChatQuote | null): void;
   /** Sinalização vinda de um convidado, endereçada ao host. */
   onSignal(message: Extract<ServerMessage, { type: `rtc:${string}` }>): void;
   onScreenShare(sharerIds: string[]): void;
@@ -70,6 +81,7 @@ export interface HostEvents {
 
 /** Quantas tentativas de token errado um mesmo IP pode fazer antes de esfriar. */
 const MAX_BAD_ATTEMPTS = 5;
+const MAX_QUEUED_CHAT_BYTES = 24 * 1024 * 1024;
 const BAD_ATTEMPT_WINDOW_MS = 60_000;
 
 /**
@@ -90,9 +102,71 @@ export class HostServer {
   private readonly pending = new Map<string, PendingJoin>();
 
   readonly hostId = randomUUID();
+  private readonly recentQuotes = new Map<string, ChatQuote & { index: number }>();
+  private quoteIndex = 0;
+  private pin: ChatQuote | null = null;
+  private pinRevision = 0;
+  private hostClipBuffer = false;
+
+  get pinnedMessage(): ChatQuote | null { return this.pin; }
+  get inviteToken(): string { return this.token; }
+
+  rotateToken(token: string): void {
+    this.token = token;
+    for (const id of this.pending.keys()) this.decideJoin(id, false, 'O convite mudou. Peça o novo link ao host.');
+  }
+
+  kick(id: string): boolean {
+    const connection = this.connections.get(id);
+    if (!connection?.joined || connection.socket.readyState !== WebSocket.OPEN) return false;
+    const reason = 'O anfitrião removeu você da sala.';
+    this.sendTo(id, { type: 'room:kicked', reason });
+    connection.socket.close(KICKED_CLOSE_CODE, reason);
+    return true;
+  }
+
+  setHostClipBuffer(active: boolean): void {
+    if (this.hostClipBuffer === active) return;
+    this.hostClipBuffer = active;
+    this.emitParticipants();
+  }
+
+  async setPin(id: string | null): Promise<boolean> {
+    const revision = ++this.pinRevision;
+    const quote = id === null ? null : await this.resolveQuote(id);
+    if ((id !== null && !quote) || !this.server || revision !== this.pinRevision) return false;
+    this.pin = quote;
+    this.broadcast({ type: 'chat:pin', message: quote });
+    this.events.onPin?.(quote);
+    return true;
+  }
+
+  private async resolveQuote(id: unknown, connection?: Connection): Promise<ChatQuote | null> {
+    if (typeof id !== 'string' || id.length > 100 || !id) return null;
+    const cached = this.recentQuotes.get(id);
+    const since = connection?.historySince ?? 0;
+    if (cached && (!connection || cached.index >= (connection.quoteStart ?? Infinity) || id === connection.firstHistoryId)) {
+      return { id, username: cached.username, text: cached.text };
+    }
+    const page = await this.archive.search({ text: '', anchor: id }, since, connection?.firstHistoryId ?? null);
+    const message = page.messages.find(row => row.id === id);
+    return message ? this.quote(message) : null;
+  }
+
+  private quote(message: ChatMessage): ChatQuote {
+    return { id: message.id, username: message.username, text: (message.text || 'Imagem anexada').slice(0, 180) };
+  }
+
+  private publishChat(message: ChatMessage): void {
+    this.recentQuotes.set(message.id, { ...this.quote(message), index: this.quoteIndex++ });
+    if (this.recentQuotes.size > 500) this.recentQuotes.delete(this.recentQuotes.keys().next().value!);
+    this.archive.persist(message);
+    this.broadcast({ type: 'chat:broadcast', message });
+    this.events.onChat(message);
+  }
 
   constructor(
-    private readonly token: string,
+    private token: string,
     private hostUsername: string,
     private readonly events: HostEvents,
     private readonly archive: ChatArchive,
@@ -113,7 +187,7 @@ export class HostServer {
 
   start(port: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      const server = new WebSocketServer({ host: '0.0.0.0', port });
+      const server = new WebSocketServer({ host: '0.0.0.0', port, maxPayload: 12 * 1024 * 1024 });
 
       const onceFailed = (error: Error) => {
         server.close();
@@ -168,12 +242,12 @@ export class HostServer {
   // Ações do próprio host (vindas do renderer via IPC)
   // -------------------------------------------------------------------------
 
-  sendChatFromHost(text: string, attachment?: IncomingAttachment): void {
+  async sendChatFromHost(text: string, attachment?: IncomingAttachment, replyTo?: string): Promise<void> {
     const message = this.buildMessage(this.hostId, this.hostUsername, text, attachment);
     if (!message) return;
-    this.archive.persist(message);
-    this.broadcast({ type: 'chat:broadcast', message });
-    this.events.onChat(message);
+    const reply = replyTo ? await this.resolveQuote(replyTo) : null;
+    if (reply) message.reply = reply;
+    if (this.server) this.publishChat(message);
   }
 
   /**
@@ -251,6 +325,9 @@ export class HostServer {
       socket,
       username: '',
       joined: false,
+      historySince: Date.now(),
+      firstHistoryId: null,
+      searching: false,
       joinTimer: null,
       lastSeen: Date.now(),
     };
@@ -320,6 +397,13 @@ export class HostServer {
         this.handleJoin(connection, message, remoteAddress);
         break;
 
+      case 'room:clip-buffer':
+        if (typeof message.active === 'boolean' && !!connection.clipBuffer !== message.active) {
+          connection.clipBuffer = message.active;
+          this.emitParticipants();
+        }
+        break;
+
       case 'chat:send': {
         const chat = this.buildMessage(
           connection.id,
@@ -328,12 +412,31 @@ export class HostServer {
           message.attachment,
         );
         if (!chat) return;
-        this.archive.persist(chat);
-        this.broadcast({ type: 'chat:broadcast', message: chat });
-        this.events.onChat(chat);
+        if (message.replyTo && !connection.replying) {
+          connection.replying = true;
+          void this.resolveQuote(message.replyTo, connection).catch(() => null).then(reply => {
+            if (!this.server || connection.socket.readyState !== WebSocket.OPEN) return;
+            if (reply) chat.reply = reply;
+            this.publishChat(chat);
+          }).finally(() => { connection.replying = false; });
+        } else {
+          this.publishChat(chat);
+        }
         break;
       }
 
+      case 'chat:search': {
+        const { requestId, query } = message;
+        if (typeof requestId !== 'string' || requestId.length > 64 || typeof query?.text !== 'string' ||
+            query.text.length > 200 || (query.anchor !== undefined && (typeof query.anchor !== 'string' || query.anchor.length > 128))) return;
+        const empty = { messages: [], since: connection.historySince };
+        if (connection.searching) { this.sendTo(connection.id, { type: 'chat:results', requestId, page: empty }); return; }
+        connection.searching = true;
+        void this.archive.search(query, connection.historySince, connection.firstHistoryId).catch(() => empty).then(page => {
+          this.sendTo(connection.id, { type: 'chat:results', requestId, page });
+        }).finally(() => { connection.searching = false; });
+        break;
+      }
       case 'chat:attachment':
         this.sendTo(connection.id, {
           type: 'chat:attachment',
@@ -342,6 +445,18 @@ export class HostServer {
         });
         break;
 
+      case 'rtc:pointer':
+        if (message.channel === 'screen' && message.pointer) this.relaySignal(connection, message);
+        break;
+      case 'rtc:view':
+        if (message.channel !== 'screen' || !Array.isArray(message.unwatched) ||
+            message.unwatched.length > this.connections.size + 1 ||
+            message.unwatched.some(id => typeof id !== 'string') ||
+            (message.audioOnly !== undefined && (!Array.isArray(message.audioOnly) ||
+              message.audioOnly.length > this.connections.size + 1 ||
+              message.audioOnly.some(id => typeof id !== 'string')))) return;
+        this.relaySignal(connection, message);
+        break;
       case 'rtc:offer':
       case 'rtc:answer':
       case 'rtc:ice':
@@ -436,6 +551,7 @@ export class HostServer {
     if (connection.joined) return;
     connection.username = this.ensureUniqueUsername(username, connection.id);
     connection.joined = true;
+    connection.quoteStart = this.quoteIndex;
     log(`${connection.username} entrou`);
 
     this.sendTo(connection.id, {
@@ -449,10 +565,13 @@ export class HostServer {
 
     // Histórico depois do aceite: o cliente já tem a sala montada para receber.
     const history = this.archive.history();
+    connection.historySince = history[0]?.ts ?? Date.now();
+    connection.firstHistoryId = history[0]?.id ?? null;
     if (history.length > 0) {
       this.sendTo(connection.id, { type: 'chat:history', messages: history });
     }
 
+    this.sendTo(connection.id, { type: 'chat:pin', message: this.pin });
     this.emitParticipants();
   }
 
@@ -536,11 +655,11 @@ export class HostServer {
 
   private participants(): Participant[] {
     const list: Participant[] = [
-      { id: this.hostId, username: this.hostUsername, isHost: true },
+      { id: this.hostId, username: this.hostUsername, isHost: true, clipBuffer: this.hostClipBuffer },
     ];
     for (const connection of this.connections.values()) {
       if (connection.joined) {
-        list.push({ id: connection.id, username: connection.username, isHost: false });
+        list.push({ id: connection.id, username: connection.username, isHost: false, clipBuffer: connection.clipBuffer });
       }
     }
     return list;
@@ -576,7 +695,10 @@ export class HostServer {
       // Um socket que morreu entre a checagem e o envio não pode interromper
       // a entrega para os demais.
       try {
-        connection.socket.send(data);
+        this.sendData(connection.socket, data);
+        if (message.type === 'chat:broadcast' && message.message.ts === connection.historySince && !connection.firstHistoryId) {
+          connection.firstHistoryId = message.message.id;
+        }
       } catch (error) {
         log(`falha ao enviar para ${connection.username}: ${String(error)}`);
       }
@@ -587,10 +709,18 @@ export class HostServer {
     const connection = this.connections.get(id);
     if (!connection || connection.socket.readyState !== WebSocket.OPEN) return;
     try {
-      connection.socket.send(serialize(message));
+      this.sendData(connection.socket, serialize(message));
     } catch (error) {
       log(`falha ao enviar para ${connection.username}: ${String(error)}`);
     }
+  }
+
+  private sendData(socket: WebSocket, data: string): void {
+    if (socket.bufferedAmount + Buffer.byteLength(data) > MAX_QUEUED_CHAT_BYTES) {
+      socket.terminate();
+      return;
+    }
+    socket.send(data);
   }
 
   private isRateLimited(address: string): boolean {

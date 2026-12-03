@@ -9,7 +9,7 @@ import {
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
   PROTOCOL_VERSION,
-  ROOM_ENDED_CLOSE_CODE,
+  ROOM_ENDED_CLOSE_CODE, KICKED_CLOSE_CODE,
 } from '../../shared/constants';
 import { inviteAddress, type InviteInfo } from '../../shared/inviteLink';
 import { DOMAIN_RELAY_HOST, RELAY_MAX_PAYLOAD } from '../../shared/domainRelay';
@@ -125,6 +125,10 @@ export class GuestClient {
         // Uma mensagem inesperada (host de outra versão) não pode derrubar o
         // processo principal — isso fecha o app inteiro sem explicação.
         try {
+          if (message.type === 'room:kicked') {
+            this.closedByUser = true;
+            socket.close();
+          }
           this.events.onMessage(message);
         } catch (error) {
           this.events.onError(
@@ -151,7 +155,7 @@ export class GuestClient {
           reject(new Error(reason));
           return;
         }
-        if (!this.closedByUser) this.events.onClosed(reason, code === ROOM_ENDED_CLOSE_CODE);
+        if (!this.closedByUser) this.events.onClosed(reason, code === ROOM_ENDED_CLOSE_CODE || code === KICKED_CLOSE_CODE);
       });
     });
   }

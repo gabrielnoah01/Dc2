@@ -1,11 +1,14 @@
 import type { ApprovalMode, Settings } from './settings';
 import {
   ChatMessage,
+  ChatQuote,
+  HistoryPage, HistoryQuery,
   IceCandidate,
   Participant,
   RtcChannel,
   SessionDescription,
   StreamOwner,
+  ScreenPointerMessage,
   RoomFeatures,
 } from './protocol';
 
@@ -70,6 +73,7 @@ export interface JoinServerOptions {
 }
 
 export interface JoinServerResult {
+  secureChat?: boolean;
   selfId: string;
   participants: Participant[];
   screenSharerIds: string[];
@@ -80,6 +84,9 @@ export interface JoinServerResult {
 export interface SignalPayload {
   targetId: string;
   channel: RtcChannel;
+  unwatched?: string[];
+  audioOnly?: string[];
+  pointer?: ScreenPointerMessage;
   sdp?: SessionDescription;
   candidate?: IceCandidate;
   /** Só o host envia: de quem é cada stream que ele está repassando. */
@@ -89,7 +96,10 @@ export interface SignalPayload {
 export interface IncomingSignal {
   fromId: string;
   channel: RtcChannel;
-  kind: 'offer' | 'answer' | 'ice' | 'streams';
+  kind: 'offer' | 'answer' | 'ice' | 'streams' | 'view' | 'pointer';
+  unwatched?: string[];
+  audioOnly?: string[];
+  pointer?: ScreenPointerMessage;
   sdp?: SessionDescription;
   candidate?: IceCandidate;
   streams?: StreamOwner[];
@@ -107,9 +117,17 @@ export const IPC = {
   forgetLastSession: 'session:last-forget',
   takePendingInvite: 'session:pending-invite',
   sendChat: 'chat:send',
+  getPin: 'chat:get-pin',
+  saveClip: 'clip:save',
+  setClipBuffer: 'clip:status',
+  setPin: 'chat:set-pin',
+  kick: 'session:kick',
+  rotateInvite: 'session:rotate-invite',
+  searchChat: 'chat:search',
   notifyMutedSpeech: 'voice:notify-muted-speech',
   sendSignal: 'rtc:signal',
   setScreenShare: 'screenshare:set',
+  floatOnTop: 'screenshare:float-top',
   getScreenSources: 'screenshare:sources',
   selectScreenSource: 'screenshare:select-source',
   checkUpdate: 'update:check',
@@ -130,6 +148,7 @@ export const IPC = {
 export const IPC_EVENT = {
   participants: 'event:participants',
   chat: 'event:chat',
+  pin: 'event:pin',
   signal: 'event:signal',
   screenShare: 'event:screenshare',
   disconnected: 'event:disconnected',
@@ -204,6 +223,7 @@ export interface ScreenSource {
 
 /** Superfície exposta ao renderer pelo preload. */
 export interface OnlyApi {
+  supportsShareAudio: boolean;
   createServer(options: CreateServerOptions): Promise<ActionResult<CreateServerResult>>;
   joinServer(options: JoinServerOptions): Promise<ActionResult<JoinServerResult>>;
   leave(): Promise<void>;
@@ -213,7 +233,15 @@ export interface OnlyApi {
   cancelReconnect(): Promise<void>;
   forgetLastSession(): Promise<void>;
   takePendingInvite(): Promise<string | null>;
+  searchChat(query: HistoryQuery): Promise<HistoryPage>;
   sendChat(payload: ChatPayload): Promise<void>;
+  getPin(): Promise<ChatQuote | null>;
+  saveClip(kind: 'voice' | 'screen', data: ArrayBuffer): Promise<ActionResult<boolean>>;
+  setClipBuffer(active: boolean): Promise<void>;
+  setPin(id: string | null): Promise<boolean>;
+  kick(id: string): Promise<boolean>;
+  rotateInvite(): Promise<ActionResult<null>>;
+  onPin(handler: (message: ChatQuote | null) => void): () => void;
   notifyMutedSpeech(): Promise<boolean>;
   /** Pede a imagem cheia de uma mensagem antiga do histórico. */
   requestAttachment(messageId: string): Promise<void>;
@@ -223,9 +251,10 @@ export interface OnlyApi {
   clearConversation(id: string): Promise<void>;
   sendSignal(payload: SignalPayload): Promise<void>;
   setScreenShare(active: boolean): Promise<void>;
+  floatOnTop(value: boolean): Promise<void>;
   getScreenSources(): Promise<ScreenSource[]>;
   /** Arma a fonte que o próximo `getDisplayMedia()` deve devolver. */
-  selectScreenSource(sourceId: string): Promise<boolean>;
+  selectScreenSource(sourceId: string, includeAudio?: boolean): Promise<boolean>;
   checkUpdate(): Promise<UpdateStatus>;
   getUpdateStatus(): Promise<UpdateStatus>;
   installUpdate(): Promise<void>;
@@ -275,7 +304,7 @@ export interface OutgoingAttachment {
   height: number;
 }
 
-export type ChatPayload = { text: string; attachment?: OutgoingAttachment };
+export type ChatPayload = { text: string; attachment?: OutgoingAttachment; replyTo?: string };
 
 /** Uma conversa salva no disco do host. */
 export interface ConversationSummary {
@@ -306,6 +335,7 @@ export type SettingsPatch = {
 
 /** O que descobrimos sobre a rede depois que o servidor já subiu. */
 export interface ConnectionUpdate {
+  localInviteCode?: string;
   inviteCode: string | null;
   inviteUrl: string | null;
   publicIp: string | null;

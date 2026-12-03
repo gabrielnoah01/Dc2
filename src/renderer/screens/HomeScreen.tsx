@@ -106,9 +106,9 @@ export function HomeScreen({ prepareRoom, incomingInvite, onInviteShown }: {
       rememberName(name.trim());
       rememberServer(code.trim());
 
-      const { selfId, participants, screenSharerIds, features } = result.data;
+      const { selfId, participants, screenSharerIds, features, secureChat } = result.data;
       applyRoomFeatures(features);
-      startGuest(selfId, participants, screenSharerIds);
+      startGuest(selfId, participants, screenSharerIds, secureChat);
     });
   }
 

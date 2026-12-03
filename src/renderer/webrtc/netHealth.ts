@@ -16,6 +16,8 @@ export type NetGrade = 'good' | 'fair' | 'poor' | 'unknown';
 
 export interface PeerHealth {
   peerId: string;
+  channel: PeerLink['channel'];
+  sendLossPercent: number | null;
   grade: NetGrade;
   /** Ida e volta em ms, do par candidato em uso. */
   rttMs: number | null;
@@ -26,9 +28,20 @@ export interface PeerHealth {
   upBps: number;
   /** `false` enquanto o ICE ainda não fechou, ou depois que caiu. */
   connected: boolean;
+  state: RTCPeerConnectionState;
+  recovering: boolean;
+}
+
+export interface ScreenStats {
+  width?: number;
+  height?: number;
+  fps: number | null;
+  freezes: number | null;
+  seconds: number;
 }
 
 export interface NetHealth {
+  screens: Record<string, ScreenStats>;
   peers: PeerHealth[];
   /** A pior nota da sala: é ela que decide a cor do indicador. */
   grade: NetGrade;
@@ -36,7 +49,7 @@ export interface NetHealth {
   upBps: number;
 }
 
-export const EMPTY_HEALTH: NetHealth = { peers: [], grade: 'unknown', downBps: 0, upBps: 0 };
+export const EMPTY_HEALTH: NetHealth = { screens: {}, peers: [], grade: 'unknown', downBps: 0, upBps: 0 };
 
 /** Intervalo entre amostras. Abaixo disso o ruído domina a conta de taxa. */
 export const SAMPLE_INTERVAL_MS = 2_000;
@@ -54,103 +67,93 @@ interface Snapshot {
  * Uma instância por sessão; some junto com ela.
  */
 export class NetHealthProbe {
-  private readonly previous = new Map<string, Snapshot>();
+  private readonly previous = new WeakMap<PeerLink, Map<string, Snapshot>>();
+
+  private readonly videoHistory = new Map<string, { id: string; time: number; frames: number; freezes?: number }[]>();
+
+  private sampleVideo(stat: RTCInboundRtpStreamStats, screens: Record<string, ScreenStats>): void {
+    const key = stat.trackIdentifier;
+    if (!key || stat.framesDecoded === undefined) return;
+    const now = stat.timestamp;
+    let history = this.videoHistory.get(key) ?? [];
+    const prev = history.at(-1);
+    if (prev && (prev.id !== stat.id || prev.frames > stat.framesDecoded || now - prev.time > 10_000)) history = [];
+    const last = history.at(-1);
+    history.push({ id: stat.id, time: now, frames: stat.framesDecoded, freezes: stat.freezeCount });
+    while (history.length > 1 && history[1].time <= now - 60_000) history.shift();
+    this.videoHistory.set(key, history);
+    const first = history[0];
+    screens[key] = {
+      width: stat.frameWidth,
+      height: stat.frameHeight,
+      fps: last && now > last.time ? Math.round(1000 * (stat.framesDecoded - last.frames) / (now - last.time)) : null,
+      freezes: last && stat.freezeCount !== undefined && first.freezes !== undefined
+        ? Math.max(0, stat.freezeCount - first.freezes) : null,
+      seconds: Math.min(60, Math.round((now - first.time) / 1000)),
+    };
+  }
 
   async sample(links: Iterable<PeerLink>): Promise<NetHealth> {
     const peers: PeerHealth[] = [];
-    const byPeer = new Map<string, PeerLink[]>();
+    const screens: Record<string, ScreenStats> = {};
+    const measurements = await Promise.all(Array.from(links, link => this.sampleLink(link, screens)));
+    for (const measurement of measurements) if (measurement) peers.push(measurement);
 
-    for (const link of links) {
-      const list = byPeer.get(link.peerId);
-      if (list) list.push(link);
-      else byPeer.set(link.peerId, [link]);
-    }
-
-    for (const [peerId, group] of byPeer) {
-      const health = await this.samplePeer(peerId, group);
-      if (health) peers.push(health);
-    }
-
-    // Conexão que sumiu não pode deixar o último estado envenenando a próxima.
-    for (const key of [...this.previous.keys()]) {
-      if (!byPeer.has(key)) this.previous.delete(key);
-    }
-
+    for (const key of this.videoHistory.keys()) if (!screens[key]) this.videoHistory.delete(key);
     if (peers.length === 0) return EMPTY_HEALTH;
     const downBps = peers.reduce((total, peer) => total + peer.downBps, 0);
     const upBps = peers.reduce((total, peer) => total + peer.upBps, 0);
-    return { peers, grade: worstGrade(peers), downBps, upBps };
+    return { screens, peers, grade: worstGrade(peers), downBps, upBps };
   }
 
-  private async samplePeer(peerId: string, group: PeerLink[]): Promise<PeerHealth | null> {
-    const at = Date.now();
-    let bytesIn = 0;
-    let bytesOut = 0;
-    let packetsIn = 0;
-    let packetsLost = 0;
+  private async sampleLink(link: PeerLink, screens: Record<string, ScreenStats>): Promise<PeerHealth | null> {
+    let report: RTCStatsReport;
+    try { report = await link.pc.getStats(); } catch { return null; }
+    const previous = this.previous.get(link);
+    const next = new Map<string, Snapshot>();
+    let downBps = 0, upBps = 0, received = 0, lost = 0;
+    let sent = 0, remoteLost = 0, hasFeedback = false;
     let rttMs: number | null = null;
-    let connected = false;
-
-    for (const link of group) {
-      if (link.pc.connectionState === 'connected') connected = true;
-
-      let report: RTCStatsReport;
-      try {
-        report = await link.pc.getStats();
-      } catch {
-        // Conexão fechando no meio da leitura: não é erro que mereça barulho.
-        continue;
+    report.forEach(stat => {
+      if (stat.type === 'candidate-pair' && stat.state === 'succeeded' && stat.nominated) {
+        if (stat.currentRoundTripTime != null) rttMs = Math.round(stat.currentRoundTripTime * 1000);
       }
-
-      report.forEach((entry) => {
-        const stat = entry as Record<string, unknown>;
-        const type = stat.type;
-
-        if (type === 'inbound-rtp') {
-          bytesIn += num(stat.bytesReceived);
-          packetsIn += num(stat.packetsReceived);
-          packetsLost += num(stat.packetsLost);
-        } else if (type === 'outbound-rtp') {
-          bytesOut += num(stat.bytesSent);
-        } else if (type === 'candidate-pair' && stat.state === 'succeeded' && stat.nominated) {
-          const rtt = num(stat.currentRoundTripTime) * 1000;
-          // Fica com a pior via ativa: é ela que a pessoa sente.
-          if (rtt > 0 && (rttMs === null || rtt > rttMs)) rttMs = rtt;
+      if (stat.type !== 'inbound-rtp' && stat.type !== 'outbound-rtp') return;
+      const incoming = stat.type === 'inbound-rtp';
+      if (incoming && link.channel === 'screen' && stat.kind === 'video') this.sampleVideo(stat, screens);
+      const remote = stat.remoteId ? report.get(stat.remoteId) : undefined;
+      const snapshot = {
+        at: stat.timestamp, bytesIn: num(stat.bytesReceived), bytesOut: num(stat.bytesSent),
+        packetsIn: num(incoming ? stat.packetsReceived : stat.packetsSent),
+        packetsLost: incoming ? num(stat.packetsLost) : (remote?.packetsLost ?? -1),
+      };
+      next.set(stat.id, snapshot);
+      const before = previous?.get(stat.id);
+      if (!before || snapshot.at <= before.at) return;
+      const seconds = (snapshot.at - before.at) / 1000;
+      const packets = Math.max(0, snapshot.packetsIn - before.packetsIn);
+      const missing = Math.max(0, snapshot.packetsLost - before.packetsLost);
+      if (incoming) {
+        downBps += rate(snapshot.bytesIn - before.bytesIn, seconds);
+        received += packets;
+        lost += missing;
+      } else {
+        upBps += rate(snapshot.bytesOut - before.bytesOut, seconds);
+        if (snapshot.packetsLost >= 0 && before.packetsLost >= 0) {
+          hasFeedback = true;
+          sent += packets;
+          remoteLost += missing;
         }
-      });
-    }
-
-    const snapshot: Snapshot = { at, bytesIn, bytesOut, packetsIn, packetsLost };
-    const before = this.previous.get(peerId);
-    this.previous.set(peerId, snapshot);
-
-    if (!before) {
-      // Primeira leitura só serve de referência: taxa ainda não existe.
-      return { peerId, grade: 'unknown', rttMs, lossPercent: null, downBps: 0, upBps: 0, connected };
-    }
-
-    const seconds = (at - before.at) / 1000;
-    if (seconds <= 0) return null;
-
-    // Contador que anda para trás significa conexão recriada: zera em vez de
-    // inventar pico absurdo de banda.
-    const downBps = rate(bytesIn - before.bytesIn, seconds);
-    const upBps = rate(bytesOut - before.bytesOut, seconds);
-
-    const arrived = packetsIn - before.packetsIn;
-    const lost = packetsLost - before.packetsLost;
-    const expected = arrived + lost;
-    const lossPercent = expected > 0 && lost >= 0 ? (lost / expected) * 100 : null;
-
-    return {
-      peerId,
-      grade: gradeOf({ rttMs, lossPercent, connected, expected }),
-      rttMs,
-      lossPercent,
-      downBps,
-      upBps,
-      connected,
-    };
+      }
+    });
+    this.previous.set(link, next);
+    const lossPercent = received + lost > 0 ? 100 * lost / (received + lost) : null;
+    const sendLossPercent = hasFeedback && sent > 0 ? Math.min(100, 100 * remoteLost / sent) : null;
+    const connected = link.pc.connectionState === 'connected';
+    const worstLoss = Math.max(lossPercent ?? 0, sendLossPercent ?? 0);
+    const grade = next.size || link.pc.connectionState === 'failed'
+      ? gradeOf({ rttMs, lossPercent: worstLoss, connected, expected: received + sent }) : 'unknown';
+    return { peerId: link.peerId, channel: link.channel, grade, rttMs, lossPercent, sendLossPercent, downBps, upBps, connected, state: link.pc.connectionState, recovering: link.recovering };
   }
 }
 

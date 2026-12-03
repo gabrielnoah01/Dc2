@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   closeSync,
+  createReadStream,
   existsSync,
   fstatSync,
   mkdirSync,
@@ -14,6 +15,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { matchesHistory, type HistoryQuery, type HistoryPage } from '../shared/protocol';
 import { join } from 'node:path';
 import type { Attachment, ChatMessage } from '../shared/protocol';
 import type { RetentionDays } from '../shared/settings';
@@ -231,6 +234,41 @@ export function recentMessages(limit: number): ChatMessage[] {
   }
 
   return messages.reverse();
+}
+
+export async function searchConversation(query: HistoryQuery, since: number, firstId?: string | null): Promise<HistoryPage> {
+  const page: HistoryPage = { messages: [], since };
+  const conversation = current;
+  if (!conversation) return page;
+  const input = createReadStream(join(conversation.dir, 'messages.jsonl'), { encoding: 'utf8' });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let reachedBoundary = firstId === undefined;
+  let found = false;
+  let after = 0;
+  try {
+    for await (const line of lines) {
+      if (current !== conversation) return { messages: [], since };
+      const message = parseMessage(line);
+      if (!message || message.ts < since) continue;
+      if (message.ts === since && !reachedBoundary) {
+        if (message.id !== firstId) continue;
+        reachedBoundary = true;
+      }
+      if (query.anchor) {
+        if (!found && page.messages.length === 10 && message.id !== query.anchor) page.messages.shift();
+        page.messages.push(message);
+        if (found && ++after === 10) break;
+        if (message.id === query.anchor) found = true;
+      } else if (matchesHistory(message, query.text)) {
+        if (page.messages.length === 60) page.messages.shift();
+        page.messages.push(message);
+      }
+    }
+    if (query.anchor && !found) page.messages = [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  } finally { lines.close(); input.destroy(); }
+  return page;
 }
 
 /** Imagem cheia de uma mensagem específica, para carregar sob demanda. */

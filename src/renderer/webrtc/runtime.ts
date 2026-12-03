@@ -9,6 +9,7 @@ import type { RoomFeatures } from '@shared/protocol';
  * cinco camadas.
  */
 export const runtime = {
+  performanceMode: DEFAULT_SETTINGS.app.performanceMode,
   iceServers: ICE_SERVERS as RTCIceServer[],
   /** Teto de banda por tela, já em bits por segundo. */
   screenBitrate: DEFAULT_SETTINGS.screen.maxBitrateMbps * 1_000_000,
@@ -31,7 +32,7 @@ export const runtime = {
   throttleShareWhenHidden: false,
 };
 
-type RuntimeListener = () => void;
+type RuntimeListener = (modeChanged: boolean) => void;
 
 const listeners = new Set<RuntimeListener>();
 let localIce: RTCIceServer[] = ICE_SERVERS;
@@ -51,6 +52,7 @@ export function onRuntimeChange(listener: RuntimeListener): () => void {
 
 export function applyRuntimeSettings(settings: Settings): void {
   const screenBitrate = Math.round(settings.screen.maxBitrateMbps * 1_000_000);
+  const modeChanged = runtime.performanceMode !== settings.app.performanceMode;
   const shareChanged =
     runtime.screenBitrate !== screenBitrate ||
     runtime.throttleShareWhenHidden !== settings.screen.throttleWhenHidden;
@@ -62,11 +64,12 @@ export function applyRuntimeSettings(settings: Settings): void {
   runtime.iceServers = [...localIce, ...managedIce];
   runtime.forceRelay = settings.network.forceRelay;
   runtime.screenBitrate = screenBitrate;
+  runtime.performanceMode = settings.app.performanceMode;
   runtime.showCursor = settings.screen.showCursor;
   runtime.throttleShareWhenHidden = settings.screen.throttleWhenHidden;
 
-  if (shareChanged) {
-    for (const listener of listeners) listener();
+  if (modeChanged || shareChanged) {
+    for (const listener of listeners) listener(modeChanged);
   }
 }
 

@@ -1,10 +1,11 @@
 import type { IncomingSignal } from '@shared/ipc';
 import type { StreamOwner } from '@shared/protocol';
+import { PointerSession, type ScreenPointers } from './screenPointers';
 import { PeerLink } from './peerLink';
 import {
   DEFAULT_PRESET,
-  SHARE_PRESETS,
-  forwardQuality,
+  sharePresets,
+  type SenderQuality,
   throttledQuality,
   type SharePresetId,
   type WindowActivity,
@@ -29,6 +30,7 @@ interface ScreenShareOptions {
   isHost: boolean;
   hostId: string | null;
   /** Todas as telas que estamos recebendo agora. */
+  onPointers?(pointers: ScreenPointers): void;
   onRemoteScreens(screens: RemoteScreen[]): void;
   /** Prévia da própria tela compartilhada. */
   onLocalStream(stream: MediaStream | null): void;
@@ -54,9 +56,13 @@ interface ReceivedTrack {
  */
 export class ScreenShareManager {
   private readonly links = new Map<string, PeerLink>();
-  /** peerId -> (trackId -> sender) do que estamos repassando para ele. */
-  private readonly forwarded = new Map<string, Map<string, RTCRtpSender>>();
-  private readonly localSenders = new Map<string, RTCRtpSender>();
+  // Uma faixa tem um sender próprio em cada conexão, inclusive o som da tela.
+  private readonly outgoing = new Map<string, Map<string, { sender: RTCRtpSender; owner: string }>>();
+  private unwatched = new Set<string>();
+  private audioOnly = new Set<string>();
+  private readonly peerAudioOnly = new Map<string, Set<string>>();
+  private readonly peerUnwatched = new Map<string, Set<string>>();
+  private readonly advertised = new Map<string, string>();
   private readonly received: ReceivedTrack[] = [];
   private readonly streamOwner = new Map<string, string>();
 
@@ -64,8 +70,19 @@ export class ScreenShareManager {
   private readonly muteTimers = new Map<string, number>();
 
   private localStream: MediaStream | null = null;
+  private starting = false;
   /** Modo escolhido para a transmissão local (fluidez ou nitidez). */
-  private preset = SHARE_PRESETS[DEFAULT_PRESET];
+  private presetId: SharePresetId = DEFAULT_PRESET;
+  private get preset() {
+    const presets = sharePresets(runtime.performanceMode);
+    return presets[this.presetId] ?? presets[DEFAULT_PRESET];
+  }
+  private captureConstraints(id = this.presetId): MediaTrackConstraints {
+    return {
+      ...sharePresets(runtime.performanceMode)[id].constraints,
+      cursor: runtime.showCursor ? 'always' : 'never',
+    } as MediaTrackConstraints;
+  }
   /** Agrupa as atualizações do mapa de donos num envio só. */
   private streamMapTimer: number | null = null;
   /** Estado da janela, para aliviar o encoder quando ninguém está olhando. */
@@ -81,21 +98,29 @@ export class ScreenShareManager {
    * não é "um pouco pior para todos", é travamento para todos. Reduzir pela
    * raiz do número de destinatários degrada de forma suave em vez de estourar.
    */
-  private get senderQuality() {
-    const recipients = Math.max(1, this.links.size);
+  private limitBitrate(sender: SenderQuality, recipients: number): SenderQuality {
     const scale = recipients <= 1 ? 1 : Math.max(0.35, 1 / Math.sqrt(recipients));
-    const ceiling = Math.min(this.preset.sender.maxBitrate, runtime.screenBitrate);
+    const ceiling = Math.min(sender.maxBitrate, runtime.screenBitrate);
+    return { ...sender, maxBitrate: Math.round(ceiling * scale) };
+  }
 
-    const quality = {
-      ...this.preset.sender,
-      maxBitrate: Math.round(ceiling * scale),
-    };
-
+  private senderQuality(recipients: number) {
+    const quality = this.limitBitrate(this.preset.sender, recipients);
     // Só entra no caminho quando a pessoa pediu: por padrão a janela em segundo
     // plano não muda nada do que os outros recebem.
     return runtime.throttleShareWhenHidden
       ? throttledQuality(quality, this.activity)
       : quality;
+  }
+
+  private forwardQuality(recipients: number): SenderQuality {
+    // O dono recebe as outras telas, mas nunca recebe a sua de volta.
+    const presets = sharePresets(runtime.performanceMode);
+    return this.limitBitrate({
+      ...presets.sharp.sender,
+      maxFramerate: presets.fluid.sender.maxFramerate,
+      degradationPreference: 'balanced',
+    }, recipients);
   }
 
   /**
@@ -114,31 +139,106 @@ export class ScreenShareManager {
    * minimizada deixava o envio preso em um quarto do bitrate até que alguém
    * entrasse ou saísse da sala.
    */
-  private applyPreferences(): void {
+  private applyPreferences(modeChanged: boolean): void {
     if (this.stopped) return;
+    const track = this.localStream?.getVideoTracks()[0];
+    if (modeChanged && track) this.updateCapture(track);
     this.retuneSenders();
+  }
+
+  private updateCapture(track: MediaStreamTrack): void {
+    void track.applyConstraints(this.captureConstraints()).catch(() => {
+      if (track.readyState === 'live' && this.localStream?.getVideoTracks()[0] === track) {
+        this.options.onError('A fonte manteve a captura anterior. Compartilhe de novo para tentar a nova resolução.');
+      }
+    });
   }
 
   /** Reaplica a qualidade quando a sala muda de tamanho. */
   private retuneSenders(): void {
-    const quality = this.senderQuality;
-    for (const [peerId, sender] of this.localSenders) {
-      void this.links.get(peerId)?.tuneSender(sender, quality);
-    }
-    for (const [peerId, senders] of this.forwarded) {
+    for (const [peerId, tracks] of this.outgoing) {
       const link = this.links.get(peerId);
       if (!link) continue;
-      for (const sender of senders.values()) {
-        void link.tuneSender(sender, forwardQuality(quality));
-      }
+      for (const { sender, owner } of tracks.values()) this.tune(link, sender, owner);
     }
   }
+
+  private tune(link: PeerLink, sender: RTCRtpSender, owner: string): void {
+    const wantsAudio = !this.peerUnwatched.get(link.peerId)?.has(owner);
+    if (sender.track?.kind === 'audio') {
+      void link.tuneSender(sender, { maxBitrate: 192_000, active: wantsAudio });
+      return;
+    }
+    const recipients = [...this.links.keys()].filter(id =>
+      id !== owner && this.wantsVideo(id, owner)).length;
+    const quality = owner === this.options.selfId ? this.senderQuality(recipients) : this.forwardQuality(recipients);
+    void link.tuneSender(sender, { ...quality, active: this.wantsVideo(link.peerId, owner) });
+  }
+
+  private wantsVideo(peerId: string, owner: string): boolean {
+    return !this.peerUnwatched.get(peerId)?.has(owner) && !this.peerAudioOnly.get(peerId)?.has(owner);
+  }
+
+  setUnwatched(owners: string[], audioOnly: string[] = []): void {
+    if (owners.length === this.unwatched.size && owners.every(id => this.unwatched.has(id)) &&
+        audioOnly.length === this.audioOnly.size && audioOnly.every(id => this.audioOnly.has(id))) return;
+    this.unwatched = new Set(owners);
+    this.audioOnly = new Set(audioOnly);
+    this.publishView();
+  }
+
+  private publishView(): void {
+    for (const peerId of this.links.keys()) {
+      let unwatched: string[];
+      let audioOnly: string[];
+      if (this.relaying) {
+        const viewers = [...this.links.keys()].filter(id => id !== peerId);
+        const wantsAudio = !this.unwatched.has(peerId) || viewers.some(id => !this.peerUnwatched.get(id)?.has(peerId));
+        const wantsVideo = (!this.unwatched.has(peerId) && !this.audioOnly.has(peerId)) ||
+          viewers.some(id => this.wantsVideo(id, peerId));
+        unwatched = wantsAudio ? [] : [peerId];
+        audioOnly = wantsAudio && !wantsVideo ? [peerId] : [];
+      } else if (runtime.mesh) {
+        unwatched = this.unwatched.has(peerId) ? [peerId] : [];
+        audioOnly = this.audioOnly.has(peerId) ? [peerId] : [];
+      } else {
+        unwatched = [...this.unwatched].sort();
+        audioOnly = [...this.audioOnly].sort();
+      }
+      const snapshot = JSON.stringify([unwatched, audioOnly]);
+      if (this.advertised.get(peerId) === snapshot) continue;
+      this.advertised.set(peerId, snapshot);
+      void window.only.sendSignal({ targetId: peerId, channel: 'screen', unwatched, audioOnly });
+    }
+  }
+
   private stopped = false;
 
   /** Solto quando o gerente morre; sem isto o ouvinte vazaria por sessão. */
-  private readonly offRuntimeChange = onRuntimeChange(() => this.applyPreferences());
+  private readonly offRuntimeChange = onRuntimeChange((changed) => this.applyPreferences(changed));
 
-  constructor(private readonly options: ScreenShareOptions) {}
+  readonly pointers: PointerSession;
+  constructor(private readonly options: ScreenShareOptions) {
+    this.pointers = new PointerSession(options.selfId, states => options.onPointers?.(states));
+  }
+
+  async setPreset(id: SharePresetId): Promise<boolean> {
+    const track = this.localStream?.getVideoTracks()[0];
+    if (!track) return false;
+    try {
+      await track.applyConstraints(this.captureConstraints(id));
+      if (this.localStream?.getVideoTracks()[0] !== track) return false;
+      this.presetId = id;
+      track.contentHint = this.preset.contentHint;
+      this.retuneSenders();
+      return true;
+    } catch {
+      if (this.localStream?.getVideoTracks()[0] === track) {
+        this.options.onError('A fonte não aceitou a mudança de preset.');
+      }
+      return false;
+    }
+  }
 
   get isSharing(): boolean {
     return this.localStream !== null;
@@ -151,6 +251,7 @@ export class ScreenShareManager {
 
   syncPeers(peerIds: string[]): void {
     if (this.stopped) return;
+    this.pointers.sync(peerIds);
     const previousSize = this.links.size;
     const wanted = new Set(this.wantedPeers(peerIds));
 
@@ -168,12 +269,23 @@ export class ScreenShareManager {
 
     // A sala mudou de tamanho: o quanto cada tela pode gastar muda junto.
     if (this.links.size !== previousSize) this.retuneSenders();
+    this.publishView();
   }
 
   handleSignal(signal: IncomingSignal): void {
     if (signal.channel !== 'screen' || this.stopped) return;
 
+    if (signal.kind === 'pointer') { this.pointers.receive(signal.fromId, signal.pointer); return; }
+    if (signal.kind === 'view') {
+      if (!Array.isArray(signal.unwatched) || signal.unwatched.some(id => typeof id !== 'string')) return;
+      this.peerUnwatched.set(signal.fromId, new Set(signal.unwatched));
+      this.peerAudioOnly.set(signal.fromId, new Set(Array.isArray(signal.audioOnly) ? signal.audioOnly : []));
+      this.retuneSenders();
+      this.publishView();
+      return;
+    }
     if (signal.kind === 'streams') {
+      if (!this.options.isHost && !runtime.mesh) this.streamOwner.clear();
       for (const { streamId, ownerId } of signal.streams ?? []) {
         this.streamOwner.set(streamId, ownerId);
       }
@@ -186,34 +298,40 @@ export class ScreenShareManager {
   }
 
   /** Começa a compartilhar a janela/tela escolhida na UI. */
-  async start(sourceId: string, presetId: SharePresetId = DEFAULT_PRESET): Promise<boolean> {
+  async start(sourceId: string, presetId: SharePresetId = DEFAULT_PRESET, includeAudio = false): Promise<boolean> {
+    if (this.stopped || this.starting) return false;
+    this.starting = true;
     if (this.localStream) this.stopSharing();
-    this.preset = SHARE_PRESETS[presetId] ?? SHARE_PRESETS[DEFAULT_PRESET];
+    this.presetId = presetId;
     try {
       // O main arma qual fonte o `getDisplayMedia` deve devolver (a que o
       // usuário escolheu no picker) e responde sem abrir o seletor do sistema.
-      await window.only.selectScreenSource(sourceId);
+      await window.only.selectScreenSource(sourceId, includeAudio);
+      const captureMode = runtime.performanceMode;
       const stream = await navigator.mediaDevices.getDisplayMedia({
-        audio: false,
-        video: {
-          ...this.preset.constraints,
-          // `cursor` não está nos tipos padrão, mas o Chromium respeita.
-          cursor: runtime.showCursor ? 'always' : 'never',
-        } as MediaTrackConstraints,
+        audio: includeAudio,
+        video: this.captureConstraints(),
       });
       if (this.stopped) {
         stream.getTracks().forEach((track) => track.stop());
         return false;
       }
 
-      this.localStream = stream;
       const track = stream.getVideoTracks()[0];
-      if (!track) throw new Error('a fonte escolhida não devolveu vídeo');
+      if (!track || (includeAudio && !stream.getAudioTracks().length)) {
+        stream.getTracks().forEach(item => item.stop());
+        throw new Error(!track ? 'A fonte escolhida não devolveu vídeo.' : 'O Windows não forneceu o som. Tente novamente ou desmarque Incluir som.');
+      }
+      this.localStream = stream;
+      this.pointers.share(stream);
+      for (const audio of stream.getAudioTracks()) audio.contentHint = 'music';
 
       // Diz ao codificador o que sacrificar quando a banda apertar.
       track.contentHint = this.preset.contentHint;
+      if (captureMode !== runtime.performanceMode) this.updateCapture(track);
 
       track.addEventListener('ended', () => {
+        if (this.localStream !== stream) return;
         // Usuário clicou em "parar compartilhamento" fora do app.
         this.stopSharing();
         this.options.onLocalStopped();
@@ -221,22 +339,22 @@ export class ScreenShareManager {
 
       this.streamOwner.set(stream.id, this.options.selfId);
 
-      for (const [peerId, link] of this.links) {
-        const sender = link.addTrack(track, stream);
-        if (!sender) continue;
-        this.localSenders.set(peerId, sender);
-        link.preferVideoCodecs();
-        void link.tuneSender(sender, this.senderQuality);
+      for (const link of this.links.values()) {
+        for (const item of stream.getTracks()) this.sendTrack(link, item, stream, this.options.selfId);
       }
 
       this.broadcastStreamMap();
       this.options.onLocalStream(stream);
       return true;
     } catch (error) {
+      if (this.localStream) this.stopSharing();
+      if (this.stopped) return false;
       this.options.onError(
         error instanceof Error ? error.message : 'não foi possível capturar a tela',
       );
       return false;
+    } finally {
+      this.starting = false;
     }
   }
 
@@ -244,14 +362,12 @@ export class ScreenShareManager {
   stopSharing(): void {
     if (!this.localStream) return;
 
-    for (const [peerId, sender] of this.localSenders) {
-      this.links.get(peerId)?.removeSender(sender);
-    }
-    this.localSenders.clear();
+    for (const track of this.localStream.getTracks()) this.dropTrack(track);
 
     this.streamOwner.delete(this.localStream.id);
     this.localStream.getTracks().forEach((track) => track.stop());
     this.localStream = null;
+    this.pointers.share(null);
 
     this.broadcastStreamMap();
     this.options.onLocalStream(null);
@@ -265,9 +381,12 @@ export class ScreenShareManager {
     for (const timer of this.muteTimers.values()) window.clearTimeout(timer);
     this.muteTimers.clear();
     this.stopSharing();
+    this.pointers.dispose();
     for (const link of this.links.values()) link.close();
     this.links.clear();
-    this.forwarded.clear();
+    this.outgoing.clear();
+    this.peerUnwatched.clear();
+    this.advertised.clear();
     this.received.length = 0;
     this.streamOwner.clear();
     this.options.onRemoteScreens([]);
@@ -304,23 +423,16 @@ export class ScreenShareManager {
       onTrackUnmuted: (track, stream) => this.handleTrackUnmuted(peerId, track, stream),
     });
     this.links.set(peerId, link);
-    this.forwarded.set(peerId, new Map());
-
-    const localTrack = this.localStream?.getVideoTracks()[0];
-    if (localTrack && this.localStream) {
-      const sender = link.addTrack(localTrack, this.localStream);
-      if (sender) {
-        this.localSenders.set(peerId, sender);
-        link.preferVideoCodecs();
-        void link.tuneSender(sender, this.senderQuality);
-      }
+    this.outgoing.set(peerId, new Map());
+    if (this.localStream) {
+      for (const track of this.localStream.getTracks()) this.sendTrack(link, track, this.localStream, this.options.selfId);
     }
 
     // Quem entra no meio já recebe as telas que estão rolando.
     if (this.relaying) {
       for (const entry of this.received) {
         if (entry.from === peerId) continue;
-        this.forward(peerId, link, entry.track, entry.stream);
+        this.sendTrack(link, entry.track, entry.stream, entry.from);
       }
       this.broadcastStreamMap();
     }
@@ -331,12 +443,14 @@ export class ScreenShareManager {
   private closeLink(peerId: string): void {
     this.links.get(peerId)?.close();
     this.links.delete(peerId);
-    this.localSenders.delete(peerId);
-    this.forwarded.delete(peerId);
+    this.outgoing.delete(peerId);
+    this.peerUnwatched.delete(peerId);
+    this.peerAudioOnly.delete(peerId);
+    this.advertised.delete(peerId);
 
     // Tira as telas de quem saiu de todas as outras conexões.
     for (const entry of this.received.filter((item) => item.from === peerId)) {
-      this.dropForwarded(entry.track);
+      this.dropTrack(entry.track);
       this.streamOwner.delete(entry.stream.id);
     }
     this.removeReceived((entry) => entry.from === peerId);
@@ -346,7 +460,7 @@ export class ScreenShareManager {
   }
 
   private handleRemoteTrack(peerId: string, track: MediaStreamTrack, stream: MediaStream): void {
-    if (track.kind !== 'video') return;
+    if (this.received.some(item => item.track === track)) return;
 
     this.received.push({ track, stream, from: peerId });
 
@@ -357,7 +471,7 @@ export class ScreenShareManager {
     if (this.relaying) {
       for (const [otherId, link] of this.links) {
         if (otherId === peerId) continue;
-        this.forward(otherId, link, track, stream);
+        this.sendTrack(link, track, stream, peerId);
       }
       this.broadcastStreamMap();
     }
@@ -373,9 +487,11 @@ export class ScreenShareManager {
     );
     if (!entry) return;
 
-    this.dropForwarded(track);
-    this.streamOwner.delete(entry.stream.id);
-    this.removeReceived((item) => item.track.id === track.id);
+    this.dropTrack(track);
+    this.removeReceived((item) => item.track === track);
+    if ((this.options.isHost || runtime.mesh) && !this.received.some(item => item.stream.id === entry.stream.id)) {
+      this.streamOwner.delete(entry.stream.id);
+    }
 
     if (this.options.isHost) this.broadcastStreamMap();
     this.emitScreens();
@@ -439,29 +555,21 @@ export class ScreenShareManager {
     if (changed) this.emitScreens();
   }
 
-  private forward(
-    peerId: string,
-    link: PeerLink,
-    track: MediaStreamTrack,
-    stream: MediaStream,
-  ): void {
-    const senders = this.forwarded.get(peerId);
-    if (!senders || senders.has(track.id)) return;
+  private sendTrack(link: PeerLink, track: MediaStreamTrack, stream: MediaStream, owner: string): void {
+    const tracks = this.outgoing.get(link.peerId);
+    if (!tracks || tracks.has(track.id)) return;
     const sender = link.addTrack(track, stream);
     if (!sender) return;
-    senders.set(track.id, sender);
-    link.preferVideoCodecs();
-    // O host não sabe em que modo o dono capturou, então repassa com o teto
-    // do modo mais exigente, reduzido para não estourar o upload dele.
-    void link.tuneSender(sender, forwardQuality(this.senderQuality));
+    tracks.set(track.id, { sender, owner });
+    this.tune(link, sender, owner);
   }
 
-  private dropForwarded(track: MediaStreamTrack): void {
-    for (const [peerId, senders] of this.forwarded) {
-      const sender = senders.get(track.id);
-      if (!sender) continue;
-      this.links.get(peerId)?.removeSender(sender);
-      senders.delete(track.id);
+  private dropTrack(track: MediaStreamTrack): void {
+    for (const [id, tracks] of this.outgoing) {
+      const entry = tracks.get(track.id);
+      if (!entry) continue;
+      this.links.get(id)?.removeSender(entry.sender);
+      tracks.delete(track.id);
     }
   }
 
@@ -498,15 +606,15 @@ export class ScreenShareManager {
   }
 
   private emitScreens(): void {
-    const screens: RemoteScreen[] = [];
+    const screens = new Map<string, RemoteScreen>();
     for (const entry of this.received) {
       // No host o dono é o peer da conexão; no convidado vem do mapa do host.
       const ownerId = this.options.isHost || runtime.mesh
         ? entry.from
         : this.streamOwner.get(entry.stream.id);
       // Sem dono conhecido ainda, esperamos o mapa chegar em vez de rotular errado.
-      if (ownerId) screens.push({ ownerId, stream: entry.stream });
+      if (ownerId && (!screens.has(ownerId) || entry.track.kind === 'video')) screens.set(ownerId, { ownerId, stream: entry.stream });
     }
-    this.options.onRemoteScreens(screens);
+    this.options.onRemoteScreens([...screens.values()]);
   }
 }

@@ -1,3 +1,6 @@
+import type { SharePresetId } from '@shared/settings';
+export type { SharePresetId } from '@shared/settings';
+
 /**
  * Todos os parâmetros de qualidade num lugar só, para dar para afinar sem
  * caçar número mágico espalhado pelos gerentes de mídia.
@@ -8,6 +11,7 @@
  */
 
 export interface SenderQuality {
+  active?: boolean;
   maxBitrate: number;
   maxFramerate?: number;
   /**
@@ -23,33 +27,12 @@ export interface SenderQuality {
   degradationPreference?: RTCDegradationPreference;
 }
 
-/** Bitrate do Opus, aplicado via fmtp no SDP. 128 kbps estéreo ≈ qualidade de música. */
-export const OPUS_BITRATE = 128_000;
+// Negociamos o teto maior na conexão. O limite de envio muda durante a chamada.
+export const OPUS_BITRATE = 224_000;
 
-/** Áudio: o dobro do teto que o Chromium usa sozinho, em estéreo. */
-export const VOICE_SENDER: SenderQuality = {
-  maxBitrate: OPUS_BITRATE,
-};
-
-/**
- * Captura do microfone. Mantemos cancelamento de eco e supressão de ruído
- * ligados (sem eles, alto-falante vira microfonia), mas pedimos 48 kHz estéreo
- * para o processamento não jogar a taxa lá para baixo.
- */
-export const MIC_CONSTRAINTS: MediaTrackConstraints = {
-  echoCancellation: true,
-  noiseSuppression: true,
-  autoGainControl: true,
-  sampleRate: 48_000,
-  sampleSize: 16,
-  channelCount: 2,
-};
-
-// ---------------------------------------------------------------------------
-// Modos de transmissão de tela
-// ---------------------------------------------------------------------------
-
-export type SharePresetId = 'fluid' | 'sharp';
+export function voiceQuality(performanceMode: boolean): SenderQuality {
+  return { maxBitrate: performanceMode ? 144_000 : OPUS_BITRATE };
+}
 
 export interface SharePreset {
   id: SharePresetId;
@@ -64,69 +47,48 @@ export interface SharePreset {
   contentHint: 'motion' | 'detail';
 }
 
-/**
- * Os dois modos ficam visíveis na hora de compartilhar em vez de escolhidos
- * escondido, porque a troca entre cadência e detalhe depende do que está na
- * tela — jogo e planilha querem coisas opostas.
- *
- * Por que 1080p60 e não 720p120: a fonte manda mais que o pedido. A captura de
- * tela do Windows entrega no máximo a taxa de atualização do monitor, então em
- * monitor de 60 Hz (a maioria) pedir 120 fps só fazia o encoder reservar
- * orçamento para quadros que nunca chegavam — e pagar essa reserva encolhendo
- * a resolução. O resultado era 720p borrado entregando 60 fps de verdade.
- * Pedindo 1080p60 o orçamento inteiro vai para os quadros que existem.
- */
-export const SHARE_PRESETS: Record<SharePresetId, SharePreset> = {
-  fluid: {
-    id: 'fluid',
-    label: 'Fluidez — 1080p a 60 fps',
-    description: 'Movimento suave. Melhor para jogo e vídeo.',
-    constraints: {
-      width: { max: 1920 },
-      height: { max: 1080 },
-      frameRate: { ideal: 60, max: 60 },
-    },
-    sender: {
-      maxBitrate: 8_000_000,
-      maxFramerate: 60,
-      scaleResolutionDownBy: 1,
-      degradationPreference: 'maintain-framerate',
-    },
-    contentHint: 'motion',
-  },
-  sharp: {
-    id: 'sharp',
-    label: 'Nitidez — 1440p a 60 fps',
-    description: 'Imagem detalhada. Melhor para código e leitura.',
-    constraints: {
-      width: { max: 2560 },
-      height: { max: 1440 },
-      frameRate: { ideal: 60, max: 60 },
-    },
-    sender: {
-      maxBitrate: 10_000_000,
-      maxFramerate: 60,
-      scaleResolutionDownBy: 1,
-      degradationPreference: 'maintain-resolution',
-    },
-    contentHint: 'detail',
-  },
-};
-
-export const DEFAULT_PRESET: SharePresetId = 'fluid';
-
-/**
- * Quando o host repassa a tela de outra pessoa, ele já gasta banda com cada
- * destinatário. Aí o teto cai, para o upload dele não virar o gargalo de todo
- * mundo. O `maxFramerate` alto continua: cortar quadro no repasse anularia
- * justamente o que o modo fluidez foi buscar.
- */
-export function forwardQuality(sender: SenderQuality): SenderQuality {
+function sharePreset(
+  id: SharePresetId,
+  width: number,
+  height: number,
+  fps: number,
+  mbps: number,
+): SharePreset {
+  const fluid = id === 'fluid';
   return {
-    ...sender,
-    maxBitrate: Math.round(sender.maxBitrate * 0.65),
+    id,
+    label: `${fluid ? 'Fluidez' : 'Nitidez'} — até ${height}p a ${fps} fps`,
+    description: fluid ? 'Movimento suave para jogos e vídeos.' : 'Mais detalhe para código e leitura.',
+    constraints: {
+      width: { ideal: width, max: width },
+      height: { ideal: height, max: height },
+      frameRate: { ideal: fps, max: fps },
+    },
+    sender: {
+      maxBitrate: mbps * 1_000_000,
+      maxFramerate: fps,
+      scaleResolutionDownBy: 1,
+      degradationPreference: fluid ? 'maintain-framerate' : 'maintain-resolution',
+    },
+    contentHint: fluid ? 'motion' : 'detail',
   };
 }
+
+const PERFORMANCE_PRESETS = {
+  fluid: sharePreset('fluid', 1920, 1080, 60, 10),
+  sharp: sharePreset('sharp', 2560, 1440, 30, 10),
+};
+
+const QUALITY_PRESETS = {
+  fluid: sharePreset('fluid', 2560, 1440, 60, 20),
+  sharp: sharePreset('sharp', 3840, 2160, 30, 32),
+};
+
+export function sharePresets(performanceMode: boolean): Record<SharePresetId, SharePreset> {
+  return performanceMode ? PERFORMANCE_PRESETS : QUALITY_PRESETS;
+}
+
+export const DEFAULT_PRESET: SharePresetId = 'fluid';
 
 // ---------------------------------------------------------------------------
 // Estado da janela

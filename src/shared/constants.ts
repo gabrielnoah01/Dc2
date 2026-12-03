@@ -12,10 +12,11 @@ export const DEFAULT_PORT = 51820;
  * formato de qualquer mensagem: é o que troca um crash por um aviso claro
  * quando alguém está com o app desatualizado.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** Encerramento definitivo do anfitrião, enviado a quem estiver na sala. */
 export const ROOM_ENDED_CLOSE_CODE = 4002;
+export const KICKED_CLOSE_CODE = 4003;
 export const ROOM_ENDED_REASON = 'o anfitrião encerrou a sala. Peça um novo convite.';
 
 /**

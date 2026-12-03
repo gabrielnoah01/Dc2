@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Participant } from '@shared/protocol';
 import type { Role, ScreenSource, ShortcutAction } from '@shared/ipc';
 import { DEFAULT_SETTINGS, peerSettings, type Settings } from '@shared/settings';
+import { useCallDevices } from './useCallDevices';
 import { VoiceManager } from './voiceManager';
+import type { ScreenPointers } from './screenPointers';
 import { ScreenShareManager, type RemoteScreen } from './screenShareManager';
 import type { SharePresetId } from './quality';
 import { EMPTY_HEALTH, NetHealthProbe, SAMPLE_INTERVAL_MS, type NetHealth } from './netHealth';
@@ -18,11 +20,19 @@ interface SessionInfo {
 }
 
 interface MediaSession {
+  setFloating(active: boolean): void;
+  devices: ReturnType<typeof useCallDevices>;
+  recoverDevice(kind: 'audioinput' | 'audiooutput', deviceId: string): Promise<void>;
   micReady: boolean;
   muted: boolean;
   mutedSpeechAlert: boolean;
   deafened: boolean;
   speakingIds: string[];
+  pointers: ScreenPointers;
+  allowPointers(allowed: boolean): void;
+  point(owner: string, x: number, y: number): void;
+  preset: SharePresetId;
+  changePreset(id: SharePresetId): Promise<void>;
   sharingLocally: boolean;
   localScreen: MediaStream | null;
   /** Telas das outras pessoas — várias ao mesmo tempo é normal. */
@@ -33,7 +43,10 @@ interface MediaSession {
   toggleMute(): void;
   toggleDeafen(): void;
   listSources(): Promise<ScreenSource[]>;
-  startShare(sourceId: string, preset: SharePresetId): Promise<void>;
+  setUnwatched(owners: string[], audioOnly?: string[]): void;
+  reconnectMedia(channel: 'voice' | 'screen'): void;
+  voiceClipStream: MediaStream | null;
+  startShare(sourceId: string, preset: SharePresetId, includeAudio: boolean): Promise<void>;
   stopShare(): void;
 }
 
@@ -44,21 +57,27 @@ interface MediaSession {
 export function useMediaSession({ role, selfId, participants }: SessionInfo): MediaSession {
   const voiceRef = useRef<VoiceManager | null>(null);
   const screenRef = useRef<ScreenShareManager | null>(null);
+  const unwatchedRef = useRef<{ owners: string[]; audioOnly: string[] }>({ owners: [], audioOnly: [] });
 
   const settings = useSettings((s) => s.settings);
   const audio = useSettings(useShallow((s) => s.settings.audio));
   const activity = useWindowActivity();
-  const hidden = activity === 'hidden';
+  const [floating, setFloating] = useState(false);
+  const hidden = activity === 'hidden' && !floating;
   const [micReady, setMicReady] = useState(false);
+  const devices = useCallDevices(micReady);
   const [muted, setMuted] = useState(false);
   const [mutedSpeechAlert, setMutedSpeechAlert] = useState(false);
   const [deafened, setDeafened] = useState(false);
   const [speakingIds, setSpeakingIds] = useState<string[]>([]);
+  const [pointers, setPointers] = useState<ScreenPointers>({});
+  const [preset, setPreset] = useState<SharePresetId>('fluid');
   const [sharingLocally, setSharingLocally] = useState(false);
   const [localScreen, setLocalScreen] = useState<MediaStream | null>(null);
   const [remoteScreens, setRemoteScreens] = useState<RemoteScreen[]>([]);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [health, setHealth] = useState<NetHealth>(EMPTY_HEALTH);
+  const [voiceClipStream, setVoiceClipStream] = useState<MediaStream | null>(null);
 
   const isHost = role === 'host';
   const hostId = isHost ? selfId : (participants.find((p) => p.isHost)?.id ?? null);
@@ -92,6 +111,9 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
         isHost,
         hostId,
         onSpeaking: setSpeakingIds,
+        onInputReady: () => { setMicReady(true); devices.setInputLost(false); },
+        onInputLost: () => { setMicReady(false); devices.setInputLost(true); },
+        onOutputLost: () => devices.setOutputLost(true),
         onMutedSpeech: () => {
           setMutedSpeechAlert(true);
           void window.only.notifyMutedSpeech().catch(() => false).then((shown) => {
@@ -110,6 +132,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
       isHost,
       hostId,
       onRemoteScreens: setRemoteScreens,
+      onPointers: setPointers,
       onLocalStream: (stream) => {
         setLocalScreen(stream);
         setSharingLocally(stream !== null);
@@ -122,12 +145,10 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
 
     voiceRef.current = voice;
     screenRef.current = screen;
+    screen.setUnwatched(unwatchedRef.current.owners, unwatchedRef.current.audioOnly);
 
-    void voice.startMicrophone().then((ok) => {
-      if (voiceRef.current !== voice) return;
-      setMicReady(ok);
-      setMuted(voice.isMuted);
-    });
+    setMuted(voice.isMuted);
+    void voice.startMicrophone();
 
     const offSignal = window.only.onSignal((signal) => {
       if (signal.channel === 'screen') screen.handleSignal(signal);
@@ -150,6 +171,10 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     // `hostId` só muda quando a sessão em si muda (host é fixo enquanto ela vive).
   }, [role, selfId, isHost, hostId, resolvePeerAudio]);
 
+  useEffect(() => {
+    setVoiceClipStream(voiceRef.current?.setClipCapture(settings.app.clipBufferSeconds > 0) ?? null);
+  }, [settings.app.clipBufferSeconds, selfId, hostId]);
+
   // Abre/fecha conexões conforme gente entra e sai.
   useEffect(() => {
     const ids = participants.map((p) => p.id);
@@ -164,9 +189,13 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     screenRef.current?.setActivity(activity);
   }, [activity, selfId]);
 
+  const detectSpeech = !hidden || (
+    !settings.screen.pauseVideoWhenHidden && settings.screen.speechDuckingPercent > 0 &&
+    remoteScreens.some(screen => screen.stream.getAudioTracks().length > 0)
+  );
   useEffect(() => {
-    voiceRef.current?.setSpeakingVisible(!hidden);
-  }, [hidden, hostId, selfId]);
+    voiceRef.current?.setSpeakingVisible(detectSpeech);
+  }, [detectSpeech, hostId, selfId]);
 
   useEffect(() => {
     const seconds = Number.isFinite(mutedSpeechIntervalSeconds)
@@ -186,6 +215,27 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
   useEffect(() => {
     void voiceRef.current?.applySettings(audio);
   }, [audio]);
+
+  useEffect(() => {
+    void voiceRef.current?.setOutputDevice(devices.outputId);
+  }, [devices.outputId, hostId, selfId]);
+
+  async function recoverDevice(kind: 'audioinput' | 'audiooutput', deviceId: string) {
+    const store = useSettings.getState();
+    if (kind === 'audiooutput') {
+      await store.save({ audio: { outputDeviceId: deviceId } });
+      devices.confirmOutput();
+      return;
+    }
+    const voice = voiceRef.current;
+    if (!voice) return;
+    setMediaError(null);
+    if (deviceId === store.settings.audio.inputDeviceId) {
+      await voice.recoverMicrophone();
+    } else {
+      await store.save({ audio: { inputDeviceId: deviceId } });
+    }
+  }
 
   // Volume/silenciamento individuais.
   useEffect(() => {
@@ -239,11 +289,16 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
 
   const listSources = useCallback(() => window.only.getScreenSources(), []);
 
-  const startShare = useCallback(async (sourceId: string, preset: SharePresetId) => {
+  const setUnwatched = useCallback((owners: string[], audioOnly: string[] = []) => {
+    unwatchedRef.current = { owners, audioOnly };
+    screenRef.current?.setUnwatched(owners, audioOnly);
+  }, []);
+
+  const startShare = useCallback(async (sourceId: string, preset: SharePresetId, includeAudio: boolean) => {
     const screen = screenRef.current;
     if (!screen) return;
-    const ok = await screen.start(sourceId, preset);
-    if (ok) await window.only.setScreenShare(true);
+    const ok = await screen.start(sourceId, preset, includeAudio);
+    if (ok) { setPreset(preset); await window.only.setScreenShare(true); }
   }, []);
 
   // Medição de rede: uma amostra a cada poucos segundos, só enquanto a sessão
@@ -284,8 +339,11 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     void window.only.setScreenShare(false);
   }, []);
 
-  return useMemo(
-    () => ({
+  return {
+      setFloating, devices, recoverDevice, pointers, preset,
+      allowPointers: allowed => screenRef.current?.pointers.allow(allowed),
+      point: (owner, x, y) => screenRef.current?.pointers.point(owner, x, y),
+      changePreset: async id => { if (await screenRef.current?.setPreset(id)) setPreset(id); },
       micReady,
       muted,
       mutedSpeechAlert,
@@ -299,25 +357,15 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
       toggleMute,
       toggleDeafen,
       listSources,
+      setUnwatched,
+      voiceClipStream,
+      reconnectMedia: channel => {
+        const manager = channel === 'voice' ? voiceRef.current : screenRef.current;
+        manager?.activeLinks()
+          .filter(link => link.recovering || ['failed', 'disconnected'].includes(link.pc.connectionState))
+          .forEach(link => link.restart(true));
+      },
       startShare,
       stopShare,
-    }),
-    [
-      micReady,
-      muted,
-      mutedSpeechAlert,
-      deafened,
-      speakingIds,
-      sharingLocally,
-      localScreen,
-      remoteScreens,
-      mediaError,
-      health,
-      toggleMute,
-      toggleDeafen,
-      listSources,
-      startShare,
-      stopShare,
-    ],
-  );
+  };
 }

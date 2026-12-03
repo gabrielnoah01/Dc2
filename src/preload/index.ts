@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron';
 import { IPC, IPC_EVENT, OnlyApi } from '../shared/ipc';
+import { supportsShareAudio } from '../main/shareAudio';
 
 /** Assina um canal e devolve a função de cancelamento — evita listeners órfãos
  *  quando componentes React desmontam. */
@@ -10,6 +11,7 @@ function subscribe<T>(channel: string, handler: (payload: T) => void): () => voi
 }
 
 const api: OnlyApi = {
+  supportsShareAudio,
   createServer: (options) => ipcRenderer.invoke(IPC.createServer, options),
   joinServer: (options) => ipcRenderer.invoke(IPC.joinServer, options),
   leave: () => ipcRenderer.invoke(IPC.leave),
@@ -17,7 +19,14 @@ const api: OnlyApi = {
   cancelReconnect: () => ipcRenderer.invoke(IPC.cancelReconnect),
   forgetLastSession: () => ipcRenderer.invoke(IPC.forgetLastSession),
   takePendingInvite: () => ipcRenderer.invoke(IPC.takePendingInvite),
+  searchChat: query => ipcRenderer.invoke(IPC.searchChat, query),
   sendChat: (payload) => ipcRenderer.invoke(IPC.sendChat, payload),
+  getPin: () => ipcRenderer.invoke(IPC.getPin),
+  saveClip: (kind, data) => ipcRenderer.invoke(IPC.saveClip, kind, data),
+  setClipBuffer: active => ipcRenderer.invoke(IPC.setClipBuffer, active),
+  setPin: id => ipcRenderer.invoke(IPC.setPin, id),
+  kick: id => ipcRenderer.invoke(IPC.kick, id),
+  rotateInvite: () => ipcRenderer.invoke(IPC.rotateInvite),
   notifyMutedSpeech: () => ipcRenderer.invoke(IPC.notifyMutedSpeech),
   requestAttachment: (messageId) => ipcRenderer.invoke(IPC.requestAttachment, messageId),
   listConversations: () => ipcRenderer.invoke(IPC.listConversations),
@@ -25,8 +34,9 @@ const api: OnlyApi = {
   clearConversation: (id) => ipcRenderer.invoke(IPC.clearConversation, id),
   sendSignal: (payload) => ipcRenderer.invoke(IPC.sendSignal, payload),
   setScreenShare: (active) => ipcRenderer.invoke(IPC.setScreenShare, active),
+  floatOnTop: value => ipcRenderer.invoke(IPC.floatOnTop, value),
   getScreenSources: () => ipcRenderer.invoke(IPC.getScreenSources),
-  selectScreenSource: (sourceId) => ipcRenderer.invoke(IPC.selectScreenSource, sourceId),
+  selectScreenSource: (sourceId, includeAudio) => ipcRenderer.invoke(IPC.selectScreenSource, sourceId, includeAudio),
   checkUpdate: () => ipcRenderer.invoke(IPC.checkUpdate),
   getUpdateStatus: () => ipcRenderer.invoke(IPC.getUpdateStatus),
   installUpdate: () => ipcRenderer.invoke(IPC.installUpdate),
@@ -38,6 +48,7 @@ const api: OnlyApi = {
   listJoinRequests: () => ipcRenderer.invoke(IPC.listJoinRequests),
 
   onParticipants: (handler) => subscribe(IPC_EVENT.participants, handler),
+  onPin: handler => subscribe(IPC_EVENT.pin, handler),
   onChat: (handler) => subscribe(IPC_EVENT.chat, handler),
   onHistory: (handler) => subscribe(IPC_EVENT.history, handler),
   onAttachment: (handler) => subscribe(IPC_EVENT.attachment, handler),

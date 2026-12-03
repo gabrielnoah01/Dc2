@@ -2,8 +2,8 @@ import type { IncomingSignal } from '@shared/ipc';
 import type { StreamOwner } from '@shared/protocol';
 import type { AudioSettings } from '@shared/settings';
 import { NoiseSuppressionChain, browserSuppression } from './noiseSuppression';
+import { captureMicrophone } from './audioDevices';
 import { PeerLink } from './peerLink';
-import { VOICE_SENDER } from './quality';
 import { runtime } from './runtime';
 import { MutedSpeechReminder } from '@shared/mutedSpeechReminder';
 
@@ -18,6 +18,9 @@ interface VoiceOptions {
   isHost: boolean;
   /** Id do host — o único peer com quem o convidado abre conexão. */
   hostId: string | null;
+  onInputReady(): void;
+  onInputLost(): void;
+  onOutputLost(): void;
   onSpeaking(speakingIds: string[]): void;
   onMutedSpeech(): void;
   onError(detail: string): void;
@@ -53,12 +56,42 @@ export class VoiceManager {
   /** peerId -> (trackId -> sender), para desfazer o repasse quando alguém sai. */
   private readonly forwarded = new Map<string, Map<string, RTCRtpSender>>();
   private readonly streamOwner = new Map<string, string>();
-  private readonly audioElements = new Map<string, HTMLAudioElement>();
+  private readonly playback = new Map<string, { source: MediaStreamAudioSourceNode; gain: GainNode }>();
+  private mixer: DynamicsCompressorNode | null = null;
+  private clipDestination: MediaStreamAudioDestinationNode | null = null;
+  private clipMic: MediaStreamAudioSourceNode | null = null;
+
+  setClipCapture(enabled: boolean): MediaStream | null {
+    if (!enabled) {
+      if (this.clipDestination) this.mixer?.disconnect(this.clipDestination);
+      this.clipMic?.disconnect();
+      this.clipMic = null;
+      this.clipDestination?.stream.getTracks().forEach(track => track.stop());
+      this.clipDestination = null;
+      return null;
+    }
+    if (!this.clipDestination) {
+      this.clipDestination = this.ensureContext().createMediaStreamDestination();
+      this.mixer?.connect(this.clipDestination);
+      this.connectClipMic();
+    }
+    return this.clipDestination.stream;
+  }
+
+  private connectClipMic(): void {
+    if (!this.clipDestination || !this.outgoingStream || this.clipMic) return;
+    this.clipMic = this.ensureContext().createMediaStreamSource(this.outgoingStream);
+    this.clipMic.connect(this.clipDestination);
+  }
+  private output: HTMLAudioElement | null = null;
+  private outputId: string | null = null;
+  private outputRevision = 0;
+  private opening: Promise<boolean> | null = null;
+  private inputRevision = 0;
   private readonly monitors = new Map<string, Monitor>();
   private readonly mutedSpeechReminder = new MutedSpeechReminder();
   private localMonitor: Monitor | null = null;
   private mutedSpeechIntervalMs: number | null = null;
-  private localSenders = new Map<string, RTCRtpSender>();
 
   // Cadeia de captura do microfone.
   private audioContext: AudioContext | null = null;
@@ -99,10 +132,15 @@ export class VoiceManager {
   }
 
   /** Liga o microfone. Falhar aqui não derruba a sessão — segue sem voz. */
-  async startMicrophone(): Promise<boolean> {
+  startMicrophone(): Promise<boolean> {
+    this.opening ??= this.openMicrophone().finally(() => { this.opening = null; });
+    return this.opening;
+  }
+
+  private async openMicrophone(): Promise<boolean> {
     if (this.outgoingStream) return true;
     try {
-      const raw = await this.captureMicrophone();
+      const raw = await captureMicrophone(this.settings);
       if (this.stopped) {
         raw.getTracks().forEach((track) => track.stop());
         return false;
@@ -110,6 +148,7 @@ export class VoiceManager {
 
       const context = this.ensureContext();
       this.rawStream = raw;
+      this.watchInput(raw);
       this.micSource = context.createMediaStreamSource(raw);
       this.micGain = context.createGain();
       this.micDestination = context.createMediaStreamDestination();
@@ -133,6 +172,7 @@ export class VoiceManager {
       this.applyGain();
 
       this.outgoingStream = this.micDestination.stream;
+      this.connectClipMic();
       this.streamOwner.set(this.outgoingStream.id, this.options.selfId);
 
       const track = this.outgoingStream.getAudioTracks()[0];
@@ -140,23 +180,20 @@ export class VoiceManager {
         // Avisa o codificador que é fala, não música: melhora inteligibilidade.
         track.contentHint = 'speech';
         this.applyTransmitState();
-        for (const [peerId, link] of this.links) {
-          const sender = link.addTrack(track, this.outgoingStream);
-          if (!sender) continue;
-          this.localSenders.set(peerId, sender);
-          void link.tuneSender(sender, VOICE_SENDER);
-        }
+        for (const link of this.links.values()) link.addTrack(track, this.outgoingStream);
         // O medidor escuta depois do ganho: é o que o outro lado realmente ouve.
         this.monitor(track, () => this.options.selfId, this.micGain);
       }
 
       this.broadcastStreamMap();
+      this.options.onInputReady();
       return true;
     } catch (error) {
       // Sair da sala no meio da montagem fecha o contexto por baixo e faz o
       // resto estourar. É o fim esperado, não um problema de microfone para
       // mostrar na cara de quem já foi embora.
       if (this.stopped) return false;
+      this.options.onInputLost();
       this.options.onError(describeMicError(error));
       return false;
     }
@@ -212,22 +249,22 @@ export class VoiceManager {
         browserSuppression(settings.noiseSuppressionLevel) ||
       previous.autoGainControl !== settings.autoGainControl;
 
-    if (deviceChanged && this.rawStream) await this.switchInputDevice();
-    if (previous.outputDeviceId !== settings.outputDeviceId) this.applyOutputDevice();
+    if (deviceChanged) {
+      // Uma captura inicial pendente pode ter começado com o dispositivo anterior.
+      if (this.opening) await this.opening;
+      if (!this.stopped && this.settings.inputDeviceId === settings.inputDeviceId) {
+        await this.recoverMicrophone();
+      }
+    }
   }
 
   /** Reaplica volume/silenciamento individuais (chamado quando você muda algo). */
   refreshVolumes(): void {
-    for (const [trackId, element] of this.audioElements) {
+    for (const [trackId, { gain }] of this.playback) {
       const ownerId = this.ownerOfTrack(trackId);
-      const peer = ownerId
-        ? this.options.resolvePeerAudio(ownerId)
-        : { volume: 100, muted: false };
-
-      element.muted = this.deafened || peer.muted;
-      // Dois ganhos em série (geral × individual), limitados ao teto do elemento.
-      const volume = (this.settings.outputVolume / 100) * (peer.volume / 100);
-      element.volume = Math.min(1, Math.max(0, volume));
+      const peer = ownerId ? this.options.resolvePeerAudio(ownerId) : { volume: 100, muted: false };
+      const volume = this.deafened || peer.muted ? 0 : (this.settings.outputVolume / 100) * (peer.volume / 100);
+      gain.gain.setTargetAtTime(Math.max(0, volume), this.ensureContext().currentTime, 0.012);
     }
   }
 
@@ -278,12 +315,16 @@ export class VoiceManager {
 
     for (const peerId of [...this.links.keys()]) this.closeLink(peerId);
 
-    for (const element of this.audioElements.values()) {
-      element.pause();
-      element.srcObject = null;
-      element.remove();
+    for (const { source, gain } of this.playback.values()) { source.disconnect(); gain.disconnect(); }
+    this.playback.clear();
+    this.setClipCapture(false);
+    this.mixer?.disconnect();
+    if (this.output) {
+      this.output.pause();
+      this.output.srcObject = null;
+      this.output.remove();
+      this.output = null;
     }
-    this.audioElements.clear();
 
     for (const monitor of this.monitors.values()) monitor.tap.disconnect();
     this.monitors.clear();
@@ -299,7 +340,6 @@ export class VoiceManager {
     this.micGain = null;
     this.micDestination = null;
     this.outgoingStream = null;
-    this.localSenders.clear();
     this.streamOwner.clear();
 
     void this.audioContext?.close();
@@ -343,11 +383,7 @@ export class VoiceManager {
 
     const localTrack = this.outgoingStream?.getAudioTracks()[0];
     if (localTrack && this.outgoingStream) {
-      const sender = link.addTrack(localTrack, this.outgoingStream);
-      if (sender) {
-        this.localSenders.set(peerId, sender);
-        void link.tuneSender(sender, VOICE_SENDER);
-      }
+      link.addTrack(localTrack, this.outgoingStream);
     }
 
     // Host abre a conexão já repassando o áudio de quem entrou antes.
@@ -365,7 +401,6 @@ export class VoiceManager {
   private closeLink(peerId: string): void {
     this.links.get(peerId)?.close();
     this.links.delete(peerId);
-    this.localSenders.delete(peerId);
     this.forwarded.delete(peerId);
 
     for (const { track, stream } of this.remoteTracks.get(peerId) ?? []) {
@@ -425,7 +460,6 @@ export class VoiceManager {
     const sender = link.addTrack(track, stream);
     if (!sender) return;
     senders.set(track.id, sender);
-    void link.tuneSender(sender, VOICE_SENDER);
   }
 
   private dropForwarded(track: MediaStreamTrack): void {
@@ -469,40 +503,44 @@ export class VoiceManager {
   // Captura
   // -------------------------------------------------------------------------
 
-  private captureMicrophone(): Promise<MediaStream> {
-    const { inputDeviceId, echoCancellation, autoGainControl } = this.settings;
-    return navigator.mediaDevices.getUserMedia({
-      audio: {
-        ...(inputDeviceId ? { deviceId: { exact: inputDeviceId } } : {}),
-        echoCancellation,
-        noiseSuppression: browserSuppression(this.settings.noiseSuppressionLevel),
-        autoGainControl,
-        sampleRate: 48_000,
-        channelCount: 2,
-      },
-      video: false,
-    });
-  }
-
   /**
    * Troca o microfone sem renegociar: o nó de destino (e portanto a faixa que
    * sai) continua o mesmo, só a origem é substituída.
    */
-  private async switchInputDevice(): Promise<void> {
-    if (!this.audioContext || !this.micGain) return;
+  async recoverMicrophone(): Promise<boolean> {
+    return this.outgoingStream ? this.switchInputDevice() : this.startMicrophone();
+  }
+
+  private async switchInputDevice(): Promise<boolean> {
+    if (!this.audioContext || !this.micGain) return false;
+    const revision = ++this.inputRevision;
     try {
-      const raw = await this.captureMicrophone();
+      const raw = await captureMicrophone(this.settings);
+      if (this.stopped || revision !== this.inputRevision) { raw.getTracks().forEach(t => t.stop()); return false; }
       this.micSource?.disconnect();
       this.rawStream?.getTracks().forEach((track) => track.stop());
 
       this.rawStream = raw;
+      this.watchInput(raw);
       this.micSource = this.audioContext.createMediaStreamSource(raw);
       // Volta para a entrada da cadeia, não direto no ganho: senão trocar de
       // microfone desligava a supressão sem ninguém notar.
       this.micSource.connect(this.suppression?.input ?? this.micGain);
+      this.options.onInputReady();
+      return true;
     } catch (error) {
-      this.options.onError(describeMicError(error));
+      if (!this.stopped && revision === this.inputRevision) {
+        this.options.onInputLost();
+        this.options.onError(describeMicError(error));
+      }
+      return false;
     }
+  }
+
+  private watchInput(stream: MediaStream): void {
+    stream.getAudioTracks()[0]?.addEventListener('ended', () => {
+      if (!this.stopped && this.rawStream === stream) this.options.onInputLost();
+    }, { once: true });
   }
 
   private applyGain(): void {
@@ -516,10 +554,20 @@ export class VoiceManager {
     if (track) track.enabled = !this.muted && this.transmitting;
   }
 
-  private applyOutputDevice(): void {
-    const deviceId = this.settings.outputDeviceId;
-    for (const element of this.audioElements.values()) {
-      void setSinkId(element, deviceId);
+  async setOutputDevice(deviceId: string | null): Promise<void> {
+    this.outputId = deviceId;
+    const revision = ++this.outputRevision;
+    const player = this.output;
+    if (!player) return;
+    player.muted = true;
+    if (deviceId === null) return;
+    try {
+      await player.setSinkId(deviceId);
+      if (revision !== this.outputRevision || this.stopped) return;
+      player.muted = false;
+      await player.play();
+    } catch {
+      if (revision === this.outputRevision && !this.stopped) this.options.onOutputLost();
     }
   }
 
@@ -548,27 +596,37 @@ export class VoiceManager {
   // -------------------------------------------------------------------------
 
   private play(track: MediaStreamTrack, _stream: MediaStream): void {
-    const element = new Audio();
-    element.autoplay = true;
-    element.srcObject = new MediaStream([track]);
-    element.style.display = 'none';
-    // Precisa estar no documento para o Chromium manter a reprodução.
-    document.body.appendChild(element);
-    void element.play().catch((error) => console.warn('[voz] autoplay bloqueado', error));
-
-    this.audioElements.set(track.id, element);
-    void setSinkId(element, this.settings.outputDeviceId);
+    if (this.playback.has(track.id)) return;
+    const context = this.ensureContext();
+    if (!this.mixer) {
+      const destination = context.createMediaStreamDestination();
+      this.mixer = context.createDynamicsCompressor();
+      this.mixer.threshold.value = -3;
+      this.mixer.knee.value = 2;
+      this.mixer.ratio.value = 20;
+      this.mixer.attack.value = 0.003;
+      this.mixer.release.value = 0.12;
+      this.mixer.connect(destination);
+      if (this.clipDestination) this.mixer.connect(this.clipDestination);
+      this.output = new Audio();
+      this.output.muted = true;
+      this.output.srcObject = destination.stream;
+      document.body.appendChild(this.output);
+      void this.setOutputDevice(this.outputId);
+    }
+    const source = context.createMediaStreamSource(new MediaStream([track]));
+    const gain = context.createGain();
+    gain.gain.value = 0;
+    source.connect(gain).connect(this.mixer);
+    this.playback.set(track.id, { source, gain });
     this.refreshVolumes();
   }
 
   private stopPlayback(track: MediaStreamTrack): void {
-    const element = this.audioElements.get(track.id);
-    if (element) {
-      element.pause();
-      element.srcObject = null;
-      element.remove();
-      this.audioElements.delete(track.id);
-    }
+    const nodes = this.playback.get(track.id);
+    nodes?.source.disconnect();
+    nodes?.gain.disconnect();
+    this.playback.delete(track.id);
     const monitor = this.monitors.get(track.id);
     if (monitor) {
       monitor.tap.disconnect();
@@ -689,17 +747,6 @@ function rms(data: Uint8Array): number {
     sum += value * value;
   }
   return Math.sqrt(sum / data.length);
-}
-
-/** `setSinkId` não existe em todo navegador; no Chromium do Electron existe. */
-async function setSinkId(element: HTMLAudioElement, deviceId: string): Promise<void> {
-  const target = element as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
-  if (typeof target.setSinkId !== 'function') return;
-  try {
-    await target.setSinkId(deviceId);
-  } catch (error) {
-    console.warn('[voz] não deu para usar a saída escolhida', error);
-  }
 }
 
 function describeMicError(error: unknown): string {
