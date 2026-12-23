@@ -11,6 +11,7 @@ import {
   type WindowActivity,
 } from './quality';
 import { onRuntimeChange, runtime } from './runtime';
+import { excludesOwnAudio, nativeDisplayCapture } from './displayCapture';
 
 /**
  * Quanto esperar antes de tratar uma faixa emudecida como acabada. Curto
@@ -298,29 +299,39 @@ export class ScreenShareManager {
   }
 
   /** Começa a compartilhar a janela/tela escolhida na UI. */
-  async start(sourceId: string, presetId: SharePresetId = DEFAULT_PRESET, includeAudio = false): Promise<boolean> {
+  async start(sourceId: string | null, presetId: SharePresetId = DEFAULT_PRESET, includeAudio = false): Promise<boolean> {
     if (this.stopped || this.starting) return false;
     this.starting = true;
     if (this.localStream) this.stopSharing();
     this.presetId = presetId;
+    const nativePicker = window.only.nativeScreenPicker === true;
     try {
-      // O main arma qual fonte o `getDisplayMedia` deve devolver (a que o
-      // usuário escolheu no picker) e responde sem abrir o seletor do sistema.
-      await window.only.selectScreenSource(sourceId, includeAudio);
+      if (!nativePicker) {
+        if (!sourceId || !await window.only.selectScreenSource(sourceId, includeAudio)) {
+          throw new Error('A fonte escolhida deixou de estar disponível.');
+        }
+      }
       const captureMode = runtime.performanceMode;
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        audio: includeAudio,
-        video: this.captureConstraints(),
-      });
+      const video = this.captureConstraints();
+      // O WebView2 exige que o pedido comece no próprio clique do usuário.
+      const stream = nativePicker ? await nativeDisplayCapture(video, includeAudio)
+        : await navigator.mediaDevices.getDisplayMedia({ audio: includeAudio, video });
       if (this.stopped) {
         stream.getTracks().forEach((track) => track.stop());
         return false;
       }
 
       const track = stream.getVideoTracks()[0];
-      if (!track || (includeAudio && !stream.getAudioTracks().length)) {
+      const audio = stream.getAudioTracks()[0];
+      if (!track || (includeAudio && !audio)) {
         stream.getTracks().forEach(item => item.stop());
-        throw new Error(!track ? 'A fonte escolhida não devolveu vídeo.' : 'O Windows não forneceu o som. Tente novamente ou desmarque Incluir som.');
+        throw new Error(!track ? 'A fonte escolhida não devolveu vídeo.'
+          : nativePicker ? 'O Windows não forneceu o som. Marque a opção de áudio no seletor ou desmarque Incluir som.'
+          : 'O Windows não forneceu o som. Tente novamente ou desmarque Incluir som.');
+      }
+      if (nativePicker && audio && !excludesOwnAudio(audio)) {
+        stream.getTracks().forEach(item => item.stop());
+        throw new Error('O Windows não conseguiu separar a conversa do Only. Tente outra fonte ou compartilhe sem som.');
       }
       this.localStream = stream;
       this.pointers.share(stream);

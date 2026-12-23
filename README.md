@@ -17,16 +17,17 @@ ou marcar **Usar rooms.fsociety.city** para gerar um convite pelo domínio.
 
 ## Rodar em desenvolvimento
 
-Use Node.js 22.12 ou mais recente.
+No Windows, use Node.js 22.12 ou mais recente, Rust estável com o toolchain MSVC, o Windows SDK e o runtime WebView2.
 
 ```bash
 npm install
 npm run dev
 ```
 
-Abre Vite (`localhost:5173`), compila o processo main em watch e sobe o Electron.
-Para testar host + convidado na mesma máquina, abra **duas instâncias** (o app não bloqueia
-segunda instância em dev) e use `127.0.0.1:51820#TOKEN` no convidado.
+O comando abre o Vite em `localhost:5173` e inicia o shell Rust. Para testar duas
+instâncias na mesma máquina, defina `ONLY_ALLOW_MULTIPLE=1` e use um diretório
+`ONLY_DATA_DIR` diferente em cada processo. O convidado pode entrar com
+`127.0.0.1:51820#TOKEN`. Fora desse modo de teste, o Only usa uma instância por usuário.
 
 ## Build do executável (Windows)
 
@@ -38,55 +39,33 @@ A versão portátil avisa quando há uma atualização e abre a página de downl
 npm run dist
 ```
 
-Isso faz, em ordem: gera o ícone (`npm run icon` → `build/icon.ico`), compila main +
-renderer e empacota com `electron-builder`. Saída em `release/`:
+O Tauri compila o aplicativo e gera o instalador NSIS e o executável portátil em
+`release/rust/`. A versão do app Rust vem de `src-tauri/tauri.conf.json` e
+`src-tauri/Cargo.toml`. O Only mantém as configurações e as conversas no diretório
+`%APPDATA%\only`, que também era usado pela versão 0.1.15.
 
-- `Only-0.1.0-setup.exe` — instalador NSIS (permite escolher a pasta, cria atalho,
-  desinstala pelo painel de controle).
-- `Only-0.1.0-portable.exe` — **executável único**, roda sem instalar. É o jeito mais
-  fácil de mandar para um amigo.
-
-O ícone é gerado por código (`scripts/make-icon.mjs`), sem ferramenta externa. Para trocar,
-sobrescreva `build/icon.ico` com seu próprio arquivo (256x256 incluído).
-
-Só quer o portátil ou só o instalador:
-
-```bash
-npx electron-builder --win portable
-npx electron-builder --win nsis
-```
-
-Para testar o empacotamento sem gerar instalador (gera a pasta descompactada):
-
-```bash
-npm run dist:dir
-```
-
-Se preferir rodar o projeto pelo código, use `npm ci` e depois `npm start`.
+`npm run build` compila o executável sem gerar o instalador. Os comandos
+`npm run dev:legacy` e `npm run dist:electron` permitem comparar com a versão
+Electron. O `package.json` conserva a versão do pacote Electron para essa comparação.
 
 ### Publicar uma atualização no GitHub
 
-As builds do GitHub são distribuídas sem assinatura de código. O Windows pode
-exibir um aviso ao abrir o instalador ou o portátil. Baixe os arquivos da
-[página oficial do Only](https://github.com/gabrielnoah01/Dc2/releases/latest).
+Use a mesma versão no manifesto Tauri e no Cargo. O comando `npm run release`
+gera os artefatos localmente e exige `ONLY_UPDATER_PUBLIC_KEY` e
+`TAURI_SIGNING_PRIVATE_KEY`. Configure `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` se a
+chave exigir senha. Use a mesma chave pública nas próximas versões.
 
-Incremente a versão no package e no lockfile. Execute o workflow
-**Validar release Windows** para gerar os arquivos e testar a abertura do
-instalador e do portátil. Para também testar a atualização a partir de uma
-release existente, informe a tag anterior na opção do workflow.
+Publique os arquivos de uma mesma compilação na mesma release. `latest.yml` e
+o mapa de blocos atendem à versão Electron já instalada. `latest.json` e a
+assinatura do instalador atendem ao atualizador Rust. A assinatura de atualização
+é verificada pelo aplicativo. A assinatura de código reconhecida pelo Windows é
+uma etapa separada.
 
-Para publicar, anexe os quatro arquivos de uma mesma compilação à mesma release.
-O instalador e seu mapa de blocos precisam corresponder ao manifesto. A versão
-instalada pelo GitHub consulta o manifesto e verifica o hash SHA-512 do
-instalador baixado.
-
-- Instalador NSIS e sua extensão .blockmap
-- Executável portátil
-- Manifesto latest.yml
-
-É possível usar o script de release para enviar os quatro arquivos a um
-rascunho no GitHub com a credencial GH_TOKEN. Revise o rascunho e publique-o
-como release estável para disponibilizar a atualização automática.
+O workflow **Validar release Windows** verifica o instalador, o portátil e a
+atualização entre dois builds de teste. A opção de fornecer uma tag antiga
+também exercita a migração do instalador Electron em um ambiente descartável.
+É possível rodar a validação isolada do atualizador com
+`node scripts/check-rust-windows-release.cjs` no Windows.
 
 ### Empacotar para a Microsoft Store
 
@@ -155,19 +134,17 @@ O Worker roda sem VPS. A configuração e os testes estão no [guia do serviço]
 ## Estrutura
 
 ```
-src/
-  main/            # processo Node: servidor ws, cliente ws, UPnP, IPC
-    network/       # hostServer.ts, guestClient.ts, upnp.ts, publicIp.ts
-    ipc/           # handlers.ts (ponte main <-> renderer)
-  preload/         # contextBridge -> window.only
-  renderer/        # React + Vite + Tailwind
-    webrtc/        # peerLink.ts, voiceManager.ts, screenShareManager.ts
-    screens/       # HomeScreen (criar/entrar), ServerScreen (sala)
-  shared/          # protocol.ts (mensagens ws), ipc.ts, inviteLink.ts, constants.ts
+src-tauri/src/     # Shell Rust, armazenamento, rede e atualização
+src/renderer/      # React, Vite e WebRTC via WebView2
+src/shared/        # Formatos do WebSocket, IPC, convites e padrões
+relay/             # Worker Cloudflare
+src/main/          # Processo desktop Electron usado para comparação
+src/preload/       # Ponte Electron usada para comparação
 ```
 
-Regra de divisão: `ws` só existe no processo main; `RTCPeerConnection`, `getUserMedia` e
-`getDisplayMedia` só existem no renderer. A sinalização atravessa por IPC.
+O núcleo Rust recebe chat e sinalização pelo WebSocket e os entrega ao renderer por IPC.
+O WebRTC continua responsável pela voz e pelo vídeo. No Windows, o seletor do
+WebView2 escolhe o monitor ou a janela e oferece as opções de áudio da fonte.
 
 ## Conversa e clipes
 

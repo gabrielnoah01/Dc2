@@ -2,7 +2,7 @@ import { onRuntimeChange, runtime } from './runtime';
 import type { IncomingSignal } from '@shared/ipc';
 import type { RtcChannel } from '@shared/protocol';
 import { voiceQuality, type SenderQuality } from './quality';
-import { tuneOpus } from './sdp';
+import { tuneOpus, tuneScreenVideo } from './sdp';
 
 export interface PeerLinkEvents {
   /** Faixa recebida do outro lado. `stream` identifica a origem da mídia. */
@@ -122,7 +122,7 @@ export class PeerLink {
         this.makingOffer = true;
         await this.pc.setLocalDescription();
         const sdp = this.pc.localDescription;
-        if (sdp) this.send({ sdp: { type: sdp.type, sdp: tuneOpus(sdp.sdp) } });
+        if (sdp) this.send({ sdp: { type: sdp.type, sdp: this.tuneOutgoingSdp(sdp.sdp) } });
       } catch (error) {
         console.warn('[rtc] falha ao criar oferta', error);
       } finally {
@@ -174,7 +174,48 @@ export class PeerLink {
     if (this.closed) return null;
     const sender = this.pc.addTrack(track, stream);
     if (this.channel === 'voice') void this.tuneSender(sender, voiceQuality(runtime.performanceMode));
+    if (this.channel === 'screen' && track.kind === 'video') this.preferHardwareVideoCodecs(sender);
     return sender;
+  }
+
+  /**
+   * Prefere H.264 (acelerado por GPU via D3D12/MediaFoundation no Windows)
+   * antes de VP9/AV1/VP8 no compartilhamento de tela, reduzindo CPU sem
+   * remover nenhum codec de fallback para manter compatibilidade entre peers.
+   */
+  private preferHardwareVideoCodecs(sender: RTCRtpSender): void {
+    const capabilities = RTCRtpSender.getCapabilities?.('video')?.codecs;
+    if (!capabilities || capabilities.length === 0) return;
+    const transceiver = this.pc.getTransceivers().find((item) => item.sender === sender);
+    if (!transceiver || typeof transceiver.setCodecPreferences !== 'function') return;
+
+    const rank = (codec: RTCRtpCodec): number => {
+      const mime = codec.mimeType.toLowerCase();
+      const fmtp = (codec.sdpFmtpLine ?? '').toLowerCase();
+      if (mime === 'video/h264') {
+        if (fmtp.includes('profile-level-id=64') && fmtp.includes('packetization-mode=1')) return 0;
+        if (fmtp.includes('profile-level-id=4d') && fmtp.includes('packetization-mode=1')) return 1;
+        if (fmtp.includes('packetization-mode=1')) return 2;
+        return 3;
+      }
+      if (mime === 'video/rtx') return 4;
+      if (mime === 'video/vp9') return 5;
+      if (mime === 'video/av1') return 6;
+      if (mime === 'video/vp8') return 7;
+      return 8;
+    };
+
+    const ordered = [...capabilities].sort((a, b) => rank(a) - rank(b));
+    try {
+      transceiver.setCodecPreferences(ordered);
+    } catch {
+      // Alguns navegadores ou estados de transceiver não aceitam reordenação.
+    }
+  }
+
+  private tuneOutgoingSdp(sdp: string | undefined): string | undefined {
+    const withOpus = tuneOpus(sdp);
+    return this.channel === 'screen' ? tuneScreenVideo(withOpus) : withOpus;
   }
 
   /**
@@ -214,10 +255,9 @@ export class PeerLink {
     if (this.closed) return;
     try {
       const parameters = sender.getParameters();
-      // `encodings` pode vir vazio antes da primeira negociação.
-      if (!parameters.encodings || parameters.encodings.length === 0) {
-        parameters.encodings = [{}];
-      }
+      // Antes da primeira negociação `encodings` vem vazio e não pode ter o
+      // tamanho alterado; `reapplyTuning` reaplica assim que a negociação fecha.
+      if (!parameters.encodings || parameters.encodings.length === 0) return;
       for (const encoding of parameters.encodings) {
         if (quality.active !== undefined) encoding.active = quality.active;
         encoding.maxBitrate = quality.maxBitrate;
@@ -303,7 +343,7 @@ export class PeerLink {
       if (description.type === 'offer') {
         await this.pc.setLocalDescription();
         const local = this.pc.localDescription;
-        if (local) this.send({ sdp: { type: local.type, sdp: tuneOpus(local.sdp) } });
+        if (local) this.send({ sdp: { type: local.type, sdp: this.tuneOutgoingSdp(local.sdp) } });
       }
     } catch (error) {
       this.settingRemoteAnswer = false;

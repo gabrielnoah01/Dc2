@@ -1,0 +1,72 @@
+{
+  "audio": {
+    "microphoneProfiles": {},
+    "inputDeviceId": "",
+    "outputDeviceId": "",
+    "inputVolume": 100,
+    "outputVolume": 100,
+    "echoCancellation": true,
+    "noiseSuppressionLevel": "medium",
+    "autoGainControl": true,
+    "voiceMode": "open",
+    "speakingSensitivity": 5,
+    "pttReleaseDelay": 300
+  },
+  "chat": {
+    "saveHistory": true,
+    "retentionDays": 7,
+    "conversationRetentionDays": 90,
+    "historyOnJoin": 200,
+    "maxImageMb": 2,
+    "imageQuality": 82
+  },
+  "shortcuts": {
+    "toggleMute": "CommandOrControl+Shift+M",
+    "toggleDeafen": "CommandOrControl+Shift+D",
+    "pushToTalk": "",
+    "global": true
+  },
+  "screen": {
+    "speechDuckingPercent": 0,
+    "defaultPreset": "fluid",
+    "maxBitrateMbps": 32,
+    "showCursor": true,
+    "pauseVideoWhenHidden": true,
+    "throttleWhenHidden": false
+  },
+  "notifications": {
+    "soundOnJoin": true,
+    "soundOnLeave": true,
+    "soundOnMessage": false,
+    "mutedSpeechReminder": true,
+    "mutedSpeechIntervalSeconds": 30,
+    "volume": 50,
+    "desktopOnMessage": true,
+    "onlyWhenUnfocused": true,
+    "showPreview": true
+  },
+  "network": {
+    "defaultPort": 51820,
+    "useUpnp": true,
+    "useTunnel": true,
+    "useStun": true,
+    "iceServers": [],
+    "forceRelay": false,
+    "mesh": false
+  },
+  "security": {
+    "approval": "auto"
+  },
+  "app": {
+    "performanceMode": true,
+    "clipBufferSeconds": 0,
+    "username": "",
+    "recentServers": [],
+    "lastSession": null,
+    "autoReconnect": true,
+    "startWithWindows": false,
+    "minimizeToTray": true,
+    "checkUpdates": true
+  },
+  "peers": {}
+}

@@ -8,6 +8,14 @@ import { useSettings } from '../state/settings';
 import { ClipButton } from './ClipButton';
 import { useWindowActivity } from '../state/windowActivity';
 
+function closeFloatingWindow(win: Window): void {
+  if (window.only.closeFloatingScreen) {
+    void window.only.closeFloatingScreen().catch(() => win.close());
+  } else {
+    win.close();
+  }
+}
+
 export interface ScreenTile {
   ownerId: string;
   label: string;
@@ -53,21 +61,34 @@ export const ScreenShareView = memo(function ScreenShareView({ tiles, stats, onU
   const [onTop, setOnTop] = useState(true);
   const [floatError, setFloatError] = useState('');
   const popup = useRef<Window | null>(null);
-  useEffect(() => () => { popup.current?.close(); }, []);
+  useEffect(() => {
+    const nativeClosed = () => { popup.current = null; setFloating(null); };
+    window.addEventListener('only-float-closed', nativeClosed);
+    return () => {
+      window.removeEventListener('only-float-closed', nativeClosed);
+      if (popup.current) closeFloatingWindow(popup.current);
+    };
+  }, []);
   useEffect(() => { onFloat(!!floating); return () => onFloat(false); }, [floating, onFloat]);
   function detach(tile: ScreenTile) {
     const win = window.open('about:blank', 'only-screen-view', 'width=720,height=440');
     if (!win) { setFloatError('Não foi possível abrir a janela flutuante.'); return; }
-    if (popup.current !== win) {
-      win.document.title = tile.label;
-      for (const style of document.querySelectorAll('style,link[rel="stylesheet"]')) {
-        const copy = style.cloneNode(true) as HTMLStyleElement | HTMLLinkElement;
-        if (copy instanceof HTMLLinkElement) copy.href = (style as HTMLLinkElement).href;
-        win.document.head.appendChild(copy);
+    try {
+      if (popup.current !== win) {
+        win.document.title = tile.label;
+        for (const style of document.querySelectorAll('style,link[rel="stylesheet"]')) {
+          const copy = style.cloneNode(true) as HTMLStyleElement | HTMLLinkElement;
+          if (copy instanceof HTMLLinkElement) copy.href = (style as HTMLLinkElement).href;
+          win.document.head.appendChild(copy);
+        }
+        win.document.body.className = 'flex h-screen flex-col bg-ink-950 text-white';
+        win.addEventListener('pagehide', () => { if (popup.current === win) { popup.current = null; setFloating(null); } }, { once: true });
+        setOnTop(true);
       }
-      win.document.body.className = 'flex h-screen flex-col bg-ink-950 text-white';
-      win.addEventListener('pagehide', () => { if (popup.current === win) { popup.current = null; setFloating(null); } }, { once: true });
-      setOnTop(true);
+    } catch {
+      closeFloatingWindow(win);
+      setFloatError('Não foi possível exibir a tela na janela flutuante.');
+      return;
     }
     popup.current = win;
     setFloatError('');
@@ -88,7 +109,7 @@ export const ScreenShareView = memo(function ScreenShareView({ tiles, stats, onU
   const watching = useMemo(() => tiles.filter(tile => !closed.has(tile.ownerId)), [tiles, closed]);
   const open = useMemo(() => watching.filter(tile => tile.ownerId !== floating?.owner && !audioOnly.includes(tile.ownerId)), [watching, floating, audioOnly]);
   const detached = watching.find(tile => tile.ownerId === floating?.owner && !audioOnly.includes(tile.ownerId));
-  useEffect(() => { if (floating && !detached) floating.win.close(); }, [floating, detached]);
+  useEffect(() => { if (floating && !detached) closeFloatingWindow(floating.win); }, [floating, detached]);
   const shut = useMemo(() => tiles.filter((tile) => closed.has(tile.ownerId)), [tiles, closed]);
 
   useEffect(() => {
@@ -199,7 +220,7 @@ export const ScreenShareView = memo(function ScreenShareView({ tiles, stats, onU
         ))}
       </div>}
       {floating && detached && <>
-        <button className="btn-ghost self-start" onClick={() => floating.win.close()}>Trazer a tela de {detached.label} de volta</button>
+        <button className="btn-ghost self-start" onClick={() => closeFloatingWindow(floating.win)}>Trazer a tela de {detached.label} de volta</button>
         {createPortal(<>
           <header className="flex items-center justify-between px-3 py-1.5 text-xs">
             <span>{detached.label}</span>
@@ -210,9 +231,15 @@ export const ScreenShareView = memo(function ScreenShareView({ tiles, stats, onU
           </header>
           <ScreenTileView key={detached.ownerId} {...interactions(detached)} floating
             tile={detached} controls={controls(detached)} focused onClick={() => undefined}
-            onToggleFullscreen={() => { const doc = floating.win.document;
-              if (doc.fullscreenElement) void doc.exitFullscreen(); else void doc.body.requestFullscreen(); }}
-            onClose={() => floating.win.close()} />
+            onToggleFullscreen={() => {
+              if (window.only.toggleFloatingFullscreen) {
+                void window.only.toggleFloatingFullscreen().catch(() => setFloatError('Não foi possível alterar a tela cheia.'));
+                return;
+              }
+              const doc = floating.win.document;
+              if (doc.fullscreenElement) void doc.exitFullscreen(); else void doc.body.requestFullscreen();
+            }}
+            onClose={() => closeFloatingWindow(floating.win)} />
         </>, floating.win.document.body)}
       </>}
       {watching.filter(tile => (!paused || floating?.owner === tile.ownerId || audioOnly.includes(tile.ownerId)) && !tile.isLocal && tile.stream?.getAudioTracks().length).map(tile => (

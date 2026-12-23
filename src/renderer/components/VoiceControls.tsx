@@ -21,7 +21,7 @@ interface Props {
   health: NetHealth;
   participants: Participant[];
   listSources(): Promise<ScreenSource[]>;
-  onStartShare(sourceId: string, preset: SharePresetId, includeAudio: boolean): Promise<void>;
+  onStartShare(sourceId: string | null, preset: SharePresetId, includeAudio: boolean): Promise<void>;
   onStopShare(): void;
   onToggleMute(): void;
   onToggleDeafen(): void;
@@ -32,7 +32,7 @@ interface Props {
 export function VoiceControls(props: Props) {
   const [picking, setPicking] = useState(false);
 
-  async function pick(sourceId: string, preset: SharePresetId, includeAudio: boolean) {
+  async function pick(sourceId: string | null, preset: SharePresetId, includeAudio: boolean) {
     await props.onStartShare(sourceId, preset, includeAudio);
     setPicking(false);
   }

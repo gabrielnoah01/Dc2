@@ -56,7 +56,10 @@ export class VoiceManager {
   /** peerId -> (trackId -> sender), para desfazer o repasse quando alguém sai. */
   private readonly forwarded = new Map<string, Map<string, RTCRtpSender>>();
   private readonly streamOwner = new Map<string, string>();
-  private readonly playback = new Map<string, { source: MediaStreamAudioSourceNode; gain: GainNode }>();
+  private readonly playback = new Map<
+    string,
+    { source: MediaStreamAudioSourceNode; gain: GainNode; pump: HTMLAudioElement }
+  >();
   private mixer: DynamicsCompressorNode | null = null;
   private clipDestination: MediaStreamAudioDestinationNode | null = null;
   private clipMic: MediaStreamAudioSourceNode | null = null;
@@ -315,7 +318,12 @@ export class VoiceManager {
 
     for (const peerId of [...this.links.keys()]) this.closeLink(peerId);
 
-    for (const { source, gain } of this.playback.values()) { source.disconnect(); gain.disconnect(); }
+    for (const { source, gain, pump } of this.playback.values()) {
+      source.disconnect();
+      gain.disconnect();
+      pump.pause();
+      pump.srcObject = null;
+    }
     this.playback.clear();
     this.setClipCapture(false);
     this.mixer?.disconnect();
@@ -562,6 +570,7 @@ export class VoiceManager {
     player.muted = true;
     if (deviceId === null) return;
     try {
+      this.ensureContext();
       await player.setSinkId(deviceId);
       if (revision !== this.outputRevision || this.stopped) return;
       player.muted = false;
@@ -573,6 +582,9 @@ export class VoiceManager {
 
   private ensureContext(): AudioContext {
     this.audioContext ??= new AudioContext({ sampleRate: 48_000 });
+    if (this.audioContext.state === 'suspended') {
+      void this.audioContext.resume().catch(() => undefined);
+    }
     return this.audioContext;
   }
 
@@ -614,11 +626,21 @@ export class VoiceManager {
       document.body.appendChild(this.output);
       void this.setOutputDevice(this.outputId);
     }
-    const source = context.createMediaStreamSource(new MediaStream([track]));
+    const trackStream = new MediaStream([track]);
+    // No Chromium/WebView2 (bug #933677), uma faixa WebRTC remota ligada apenas
+    // ao Web Audio não aciona o decodificador NetEQ e produz silêncio total até
+    // existir um elemento <audio> mudo consumindo a mesma faixa.
+    const pump = new Audio();
+    pump.muted = true;
+    pump.autoplay = true;
+    pump.srcObject = trackStream;
+    void pump.play().catch(() => undefined);
+
+    const source = context.createMediaStreamSource(trackStream);
     const gain = context.createGain();
     gain.gain.value = 0;
     source.connect(gain).connect(this.mixer);
-    this.playback.set(track.id, { source, gain });
+    this.playback.set(track.id, { source, gain, pump });
     this.refreshVolumes();
   }
 
@@ -626,6 +648,10 @@ export class VoiceManager {
     const nodes = this.playback.get(track.id);
     nodes?.source.disconnect();
     nodes?.gain.disconnect();
+    if (nodes) {
+      nodes.pump.pause();
+      nodes.pump.srcObject = null;
+    }
     this.playback.delete(track.id);
     const monitor = this.monitors.get(track.id);
     if (monitor) {

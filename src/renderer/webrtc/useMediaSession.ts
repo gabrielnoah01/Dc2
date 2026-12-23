@@ -46,7 +46,7 @@ interface MediaSession {
   setUnwatched(owners: string[], audioOnly?: string[]): void;
   reconnectMedia(channel: 'voice' | 'screen'): void;
   voiceClipStream: MediaStream | null;
-  startShare(sourceId: string, preset: SharePresetId, includeAudio: boolean): Promise<void>;
+  startShare(sourceId: string | null, preset: SharePresetId, includeAudio: boolean): Promise<void>;
   stopShare(): void;
 }
 
@@ -294,7 +294,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
     screenRef.current?.setUnwatched(owners, audioOnly);
   }, []);
 
-  const startShare = useCallback(async (sourceId: string, preset: SharePresetId, includeAudio: boolean) => {
+  const startShare = useCallback(async (sourceId: string | null, preset: SharePresetId, includeAudio: boolean) => {
     const screen = screenRef.current;
     if (!screen) return;
     const ok = await screen.start(sourceId, preset, includeAudio);

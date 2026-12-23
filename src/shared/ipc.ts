@@ -224,6 +224,8 @@ export interface ScreenSource {
 /** Superfície exposta ao renderer pelo preload. */
 export interface OnlyApi {
   supportsShareAudio: boolean;
+  /** A seleção de tela e janela é feita pelo seletor do WebView2. */
+  nativeScreenPicker?: boolean;
   createServer(options: CreateServerOptions): Promise<ActionResult<CreateServerResult>>;
   joinServer(options: JoinServerOptions): Promise<ActionResult<JoinServerResult>>;
   leave(): Promise<void>;
@@ -252,6 +254,8 @@ export interface OnlyApi {
   sendSignal(payload: SignalPayload): Promise<void>;
   setScreenShare(active: boolean): Promise<void>;
   floatOnTop(value: boolean): Promise<void>;
+  closeFloatingScreen?(): Promise<void>;
+  toggleFloatingFullscreen?(): Promise<void>;
   getScreenSources(): Promise<ScreenSource[]>;
   /** Arma a fonte que o próximo `getDisplayMedia()` deve devolver. */
   selectScreenSource(sourceId: string, includeAudio?: boolean): Promise<boolean>;

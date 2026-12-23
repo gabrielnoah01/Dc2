@@ -3,10 +3,10 @@ name: Validar release Windows
 on:
   workflow_dispatch:
     inputs:
-      upgrade_from:
-        description: 'Tag da release anterior para testar o download pelo atualizador'
-        type: string
-        default: ''
+      validate_legacy_migration:
+        description: 'Validar também a migração do Only Electron 0.1.15'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       WRANGLER_SEND_METRICS: 'false'
     steps:
@@ -25,24 +25,27 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run typecheck
-      - run: npm run build
+      - run: npm run build:legacy
       - run: node --test 'tests/*.test.cjs'
-      - name: Empacotar para teste
-        run: npx --no-install electron-builder --win --x64 --publish never
-      - name: Testar instalador, portátil e atualização
-        run: node scripts/check-windows-release.cjs
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Validar instalação, portátil e atualização assinada
+        run: node scripts/check-rust-windows-release.cjs
         env:
-          ONLY_TEST_UPGRADE_FROM: ${{ inputs.upgrade_from }}
+          ONLY_TEST_LEGACY_MIGRATION: ${{ inputs.validate_legacy_migration && '1' || '0' }}
+      - name: Empacotar candidato sem chave de publicação
+        run: node scripts/windows-rust-release.cjs
       - uses: actions/upload-artifact@v4
         with:
           name: only-windows-x64
           path: |
-            release/Only-*-setup.exe
-            release/Only-*-setup.exe.blockmap
-            release/Only-*-portable.exe
-            release/latest.yml
+            release/rust/Only-*-setup.exe
+            release/rust/Only-*-portable.exe
           if-no-files-found: error
           compression-level: 0

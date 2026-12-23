@@ -7,8 +7,9 @@ export function UpdateBanner({ status }: { status: UpdateStatus }) {
   const [actionFailed, setActionFailed] = useState('');
   if (status.state !== 'downloading' && status.state !== 'ready' && status.state !== 'available') return null;
 
+  const dismissKey = status.version || status.state;
   const phase = `${status.state}:${status.version ?? ''}`;
-  if (dismissed === phase) return null;
+  if (dismissed === dismissKey) return null;
   const downloading = status.state === 'downloading';
   const percent = downloading ? Math.max(0, Math.min(100, status.percent)) : 100;
   const title = downloading ? 'Baixando atualização' : status.state === 'ready' ? 'Atualização pronta' : 'Nova versão disponível';
@@ -43,8 +44,14 @@ export function UpdateBanner({ status }: { status: UpdateStatus }) {
           {status.state === 'available' ? 'Baixar versão' : 'Reiniciar e atualizar'}
         </button>
       )}
-      <button className="btn-ghost shrink-0 px-3 py-1.5 text-xs" onClick={() => setDismissed(phase)}>
-        Depois
+      <button
+        type="button"
+        className="btn-ghost shrink-0 p-1.5 text-slate-400 hover:text-slate-100"
+        aria-label="Fechar aviso de atualização"
+        title="Fechar"
+        onClick={() => setDismissed(dismissKey)}
+      >
+        <Icon.close size={15} />
       </button>
     </section>
   );

@@ -1,3 +1,4 @@
+import defaultSettings from './defaultSettings.json';
 /**
  * Todas as preferências do usuário num contrato só, compartilhado entre main e
  * renderer. Quem persiste é o main (arquivo JSON em `userData`); o renderer só
@@ -259,79 +260,7 @@ export const DEFAULT_PEER_SETTINGS: PeerSettings = {
   volume: 100,
 };
 
-export const DEFAULT_SETTINGS: Settings = {
-  audio: {
-    microphoneProfiles: {},
-    inputDeviceId: '',
-    outputDeviceId: '',
-    inputVolume: 100,
-    outputVolume: 100,
-    echoCancellation: true,
-    noiseSuppressionLevel: 'medium',
-    autoGainControl: true,
-    voiceMode: 'open',
-    speakingSensitivity: 5,
-    pttReleaseDelay: 300,
-  },
-  chat: {
-    saveHistory: true,
-    retentionDays: 7,
-    conversationRetentionDays: 90,
-    historyOnJoin: 200,
-    maxImageMb: 2,
-    imageQuality: 82,
-  },
-  shortcuts: {
-    toggleMute: 'CommandOrControl+Shift+M',
-    toggleDeafen: 'CommandOrControl+Shift+D',
-    pushToTalk: '',
-    global: true,
-  },
-  screen: {
-    speechDuckingPercent: 0,
-    defaultPreset: 'fluid',
-    // Cada preset aplica seu próprio limite dentro deste teto.
-    maxBitrateMbps: 32,
-    showCursor: true,
-    pauseVideoWhenHidden: true,
-    throttleWhenHidden: false,
-  },
-  notifications: {
-    soundOnJoin: true,
-    soundOnLeave: true,
-    soundOnMessage: false,
-    mutedSpeechReminder: true,
-    mutedSpeechIntervalSeconds: 30,
-    volume: 50,
-    desktopOnMessage: true,
-    onlyWhenUnfocused: true,
-    showPreview: true,
-  },
-  network: {
-    defaultPort: 51820,
-    useUpnp: true,
-    useTunnel: true,
-    useStun: true,
-    iceServers: [],
-    forceRelay: false,
-    mesh: false,
-  },
-  security: {
-    approval: 'auto',
-  },
-  app: {
-    performanceMode: true,
-    clipBufferSeconds: 0,
-    username: '',
-    recentServers: [],
-    lastSession: null,
-    autoReconnect: true,
-    startWithWindows: false,
-    minimizeToTray: true,
-    checkUpdates: true,
-  },
-  peers: {},
-};
+export const DEFAULT_SETTINGS = defaultSettings as Settings;
 
 /**
  * Junta o que está salvo com os padrões, campo a campo. Arquivo de versão

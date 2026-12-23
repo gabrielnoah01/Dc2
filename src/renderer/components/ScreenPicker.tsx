@@ -4,10 +4,11 @@ import { sharePresets, type SharePresetId } from '../webrtc/quality';
 import { useSettings } from '../state/settings';
 import { useWindowActivity } from '../state/windowActivity';
 import { Icon } from './Icons';
+import { supportsNativeShareAudio } from '../webrtc/displayCapture';
 
 interface Props {
   listSources(): Promise<ScreenSource[]>;
-  onConfirm(sourceId: string, preset: SharePresetId, includeAudio: boolean): Promise<void>;
+  onConfirm(sourceId: string | null, preset: SharePresetId, includeAudio: boolean): Promise<void>;
   onCancel(): void;
 }
 
@@ -19,6 +20,8 @@ type Tab = 'screen' | 'window';
  * recarregadas periodicamente para não mostrar uma janela desatualizada.
  */
 export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
+  const nativePicker = window.only.nativeScreenPicker === true;
+  const shareAudio = window.only.supportsShareAudio && (!nativePicker || supportsNativeShareAudio());
   const [sources, setSources] = useState<ScreenSource[] | null>(null);
   const [tab, setTab] = useState<Tab>('screen');
   const [selected, setSelected] = useState<string | null>(null);
@@ -31,7 +34,7 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
   const hidden = useWindowActivity() === 'hidden';
 
   useEffect(() => {
-    if (hidden || starting) return;
+    if (nativePicker || hidden || starting) return;
     let alive = true;
     let timer: number | undefined;
 
@@ -57,7 +60,7 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
       alive = false;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [hidden, listSources, starting]);
+  }, [hidden, listSources, nativePicker, starting]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -72,7 +75,7 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
   const visible = tab === 'screen' ? screens : windows;
 
   async function confirm() {
-    if (!selected || starting) return;
+    if ((!nativePicker && !selected) || starting) return;
     setStarting(true);
     try {
       await onConfirm(selected, preset, includeAudio);
@@ -87,7 +90,7 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
       onClick={onCancel}
     >
       <div
-        className="card flex max-h-full w-full max-w-3xl animate-pop-in flex-col gap-4"
+        className={`card flex max-h-full w-full animate-pop-in flex-col gap-4 ${nativePicker ? 'max-w-lg' : 'max-w-3xl'}`}
         role="dialog"
         aria-labelledby="share-title"
         onClick={(event) => event.stopPropagation()}
@@ -95,19 +98,19 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
         <header className="flex items-center gap-3">
           <span className="surface-icon h-10 w-10"><Icon.screenShare size={20} /></span>
           <h2 id="share-title" className="text-lg font-semibold tracking-tight text-white">Compartilhar tela</h2>
-          <div className="ml-auto flex gap-1 rounded-lg border border-ink-700 bg-ink-950 p-1 text-xs">
+          {!nativePicker && <div className="ml-auto flex gap-1 rounded-lg border border-ink-700 bg-ink-950 p-1 text-xs">
             <TabButton active={tab === 'screen'} onClick={() => setTab('screen')}>
               Telas ({screens.length})
             </TabButton>
             <TabButton active={tab === 'window'} onClick={() => setTab('window')}>
               Aplicativos ({windows.length})
             </TabButton>
-          </div>
+          </div>}
         </header>
 
         {error && <p className="text-sm text-red-300">{error}</p>}
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        {!nativePicker && <div className="min-h-0 flex-1 overflow-y-auto">
           {sources === null ? (
             <p className="py-8 text-center text-sm text-slate-500">Procurando…</p>
           ) : visible.length === 0 ? (
@@ -148,7 +151,7 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
               })}
             </div>
           )}
-        </div>
+        </div>}
 
         <div className="flex flex-wrap items-center gap-2 border-t border-ink-600 pt-3">
           <span className="text-xs font-medium text-slate-300">Modo</span>
@@ -172,25 +175,27 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
           </span>
         </div>
 
-        {window.only.supportsShareAudio && (
+        {shareAudio && (
           <label className="flex items-center gap-2 text-sm text-slate-200">
             <input type="checkbox" checked={includeAudio} onChange={e => setIncludeAudio(e.target.checked)} />
             Incluir som
-            <span className="text-xs text-slate-400">Compartilha o áudio dos outros aplicativos abertos. A conversa do Only fica de fora.</span>
+            <span className="text-xs text-slate-400">{nativePicker
+              ? 'Marque também a opção de áudio no seletor. A conversa do Only fica de fora.'
+              : 'Compartilha o áudio dos outros aplicativos abertos. A conversa do Only fica de fora.'}</span>
           </label>
         )}
 
         <footer className="flex items-center gap-2">
           <span className="text-xs text-slate-400">
-            {tab === 'screen'
+            {nativePicker ? 'Escolha uma tela ou uma janela no seletor do Windows.' : tab === 'screen'
               ? 'A tela inteira, incluindo tudo o que estiver nela.'
               : 'A imagem mostra apenas a janela escolhida.'}
           </span>
           <button className="btn-ghost ml-auto" onClick={onCancel}>
             Cancelar
           </button>
-          <button className="btn-primary" onClick={() => void confirm()} disabled={!selected || starting}>
-            {starting ? 'Abrindo…' : 'Compartilhar'}
+          <button className="btn-primary" onClick={() => void confirm()} disabled={(!nativePicker && !selected) || starting}>
+            {starting ? 'Abrindo…' : nativePicker ? 'Escolher tela ou janela' : 'Compartilhar'}
           </button>
         </footer>
       </div>
