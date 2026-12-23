@@ -90,9 +90,12 @@ async function main() {
   if (process.platform !== 'win32' || process.arch !== 'x64') {
     throw new Error('O pacote do Only deve ser gerado no Windows x64.');
   }
-  const pubkey = process.env.ONLY_UPDATER_PUBLIC_KEY?.trim();
-  if (signed && (!pubkey || !process.env.TAURI_SIGNING_PRIVATE_KEY?.trim())) {
-    throw new Error('Defina ONLY_UPDATER_PUBLIC_KEY e TAURI_SIGNING_PRIVATE_KEY para o atualizador de produção.');
+  const pubkey = (process.env.ONLY_UPDATER_PUBLIC_KEY ?? defaultConfig.plugins?.updater?.pubkey ?? '').trim();
+  const hasSigningKey = Boolean(
+    process.env.TAURI_SIGNING_PRIVATE_KEY?.trim() || process.env.TAURI_SIGNING_PRIVATE_KEY_PATH?.trim(),
+  );
+  if (signed && (!pubkey || !hasSigningKey)) {
+    throw new Error('Defina TAURI_SIGNING_PRIVATE_KEY (e ONLY_UPDATER_PUBLIC_KEY, se fora do tauri.conf.json) para o atualizador de produção.');
   }
   const config = signed
     ? { bundle: { createUpdaterArtifacts: true }, plugins: { updater: updaterConfig(pubkey) } }

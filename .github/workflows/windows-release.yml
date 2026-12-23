@@ -1,15 +1,23 @@
-name: Validar release Windows
+name: Release Windows
 
 on:
+  push:
+    tags:
+      - '[0-9]*.*.*'
+      - 'v[0-9]*.*.*'
   workflow_dispatch:
     inputs:
       validate_legacy_migration:
         description: 'Validar também a migração do Only Electron 0.1.15'
         type: boolean
         default: true
+      publish_release:
+        description: 'Publicar na aba Releases do GitHub (exige segredo TAURI_SIGNING_PRIVATE_KEY)'
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -38,14 +46,62 @@ jobs:
       - name: Validar instalação, portátil e atualização assinada
         run: node scripts/check-rust-windows-release.cjs
         env:
-          ONLY_TEST_LEGACY_MIGRATION: ${{ inputs.validate_legacy_migration && '1' || '0' }}
-      - name: Empacotar candidato sem chave de publicação
-        run: node scripts/windows-rust-release.cjs
+          ONLY_TEST_LEGACY_MIGRATION: ${{ (github.event_name == 'push' || inputs.validate_legacy_migration) && '1' || '0' }}
+      - name: Empacotar release Windows
+        id: package
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ONLY_UPDATER_PUBLIC_KEY: ${{ secrets.ONLY_UPDATER_PUBLIC_KEY }}
+          PUBLISH_REQUESTED: ${{ (github.event_name == 'push' || inputs.publish_release) && '1' || '0' }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:REF_NAME } else { $version }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            $env:ONLY_RELEASE_TAG = $tag
+            node scripts/windows-rust-release.cjs --signed
+            "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } elseif ($env:PUBLISH_REQUESTED -eq '1') {
+            throw "Defina o segredo TAURI_SIGNING_PRIVATE_KEY nas configurações do repositório para publicar uma release com atualizador automático."
+          } else {
+            node scripts/windows-rust-release.cjs
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: only-windows-x64
           path: |
             release/rust/Only-*-setup.exe
+            release/rust/Only-*-setup.exe.sig
+            release/rust/Only-*-setup.exe.blockmap
             release/rust/Only-*-portable.exe
+            release/rust/latest.yml
+            release/rust/latest.json
           if-no-files-found: error
           compression-level: 0
+      - name: Publicar GitHub Release
+        if: (github.event_name == 'push' || inputs.publish_release) && steps.package.outputs.signed == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.package.outputs.tag }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          $files = @(
+            "release/rust/Only-$env:VERSION-setup.exe",
+            "release/rust/Only-$env:VERSION-setup.exe.sig",
+            "release/rust/Only-$env:VERSION-setup.exe.blockmap",
+            "release/rust/Only-$env:VERSION-portable.exe",
+            "release/rust/latest.yml",
+            "release/rust/latest.json"
+          )
+          $exists = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @files --clobber --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $env:TAG @files --title "Only $env:VERSION" --generate-notes --latest --repo $env:GITHUB_REPOSITORY
+          }

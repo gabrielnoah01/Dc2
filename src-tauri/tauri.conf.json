@@ -46,6 +46,15 @@
     }
   },
   "plugins": {
-    "updater": { "pubkey": "" }
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdFMkM1NjIyMkExQjkyMzcKUldRM2toc3FJbFlzZm13ZU5OUlNsTXh3bVJWYmpSTGtndzNZUy9zZldtNm1kK3VGNHp3SE5yRjYK",
+      "endpoints": [
+        "https://github.com/gabrielnoah01/Dc2/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "quiet"
+      }
+    }
   }
 }
