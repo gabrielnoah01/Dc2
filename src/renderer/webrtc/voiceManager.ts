@@ -2,7 +2,7 @@ import type { IncomingSignal } from '@shared/ipc';
 import type { StreamOwner } from '@shared/protocol';
 import type { AudioSettings } from '@shared/settings';
 import { NoiseSuppressionChain, browserSuppression } from './noiseSuppression';
-import { captureMicrophone } from './audioDevices';
+import { captureMicrophoneWithFallback } from './audioDevices';
 import { PeerLink } from './peerLink';
 import { runtime } from './runtime';
 import { MutedSpeechReminder } from '@shared/mutedSpeechReminder';
@@ -91,6 +91,12 @@ export class VoiceManager {
   private outputRevision = 0;
   private opening: Promise<boolean> | null = null;
   private inputRevision = 0;
+  private inputAlive = false;
+  private usingFallbackInput = false;
+  private micPermissionDenied = false;
+  private recoveringInput = false;
+  private recoveryTimer: number | null = null;
+  private deviceChangeListener: (() => void) | null = null;
   private readonly monitors = new Map<string, Monitor>();
   private readonly mutedSpeechReminder = new MutedSpeechReminder();
   private localMonitor: Monitor | null = null;
@@ -134,16 +140,16 @@ export class VoiceManager {
     return this.deafened;
   }
 
-  /** Liga o microfone. Falhar aqui não derruba a sessão — segue sem voz. */
-  startMicrophone(): Promise<boolean> {
-    this.opening ??= this.openMicrophone().finally(() => { this.opening = null; });
+  /** Liga o microfone. Falhar aqui não derruba a sessão — segue procurando automaticamente. */
+  startMicrophone(silent = false): Promise<boolean> {
+    this.opening ??= this.openMicrophone(silent).finally(() => { this.opening = null; });
     return this.opening;
   }
 
-  private async openMicrophone(): Promise<boolean> {
+  private async openMicrophone(silent = false): Promise<boolean> {
     if (this.outgoingStream) return true;
     try {
-      const raw = await captureMicrophone(this.settings);
+      const { stream: raw, usedFallback } = await captureMicrophoneWithFallback(this.settings);
       if (this.stopped) {
         raw.getTracks().forEach((track) => track.stop());
         return false;
@@ -151,6 +157,9 @@ export class VoiceManager {
 
       const context = this.ensureContext();
       this.rawStream = raw;
+      this.inputAlive = true;
+      this.usingFallbackInput = usedFallback;
+      this.micPermissionDenied = false;
       this.watchInput(raw);
       this.micSource = context.createMediaStreamSource(raw);
       this.micGain = context.createGain();
@@ -189,6 +198,7 @@ export class VoiceManager {
       }
 
       this.broadcastStreamMap();
+      this.syncInputRecovery();
       this.options.onInputReady();
       return true;
     } catch (error) {
@@ -196,8 +206,13 @@ export class VoiceManager {
       // resto estourar. É o fim esperado, não um problema de microfone para
       // mostrar na cara de quem já foi embora.
       if (this.stopped) return false;
+      this.inputAlive = false;
+      this.usingFallbackInput = false;
+      const denied = isPermissionDenied(error);
+      this.micPermissionDenied = denied;
       this.options.onInputLost();
-      this.options.onError(describeMicError(error));
+      if (!silent || denied) this.options.onError(describeMicError(error));
+      this.syncInputRecovery();
       return false;
     }
   }
@@ -311,6 +326,7 @@ export class VoiceManager {
 
   stop(): void {
     this.stopped = true;
+    this.stopInputRecovery();
     if (this.streamMapTimer !== null) window.clearTimeout(this.streamMapTimer);
     this.streamMapTimer = null;
     if (this.timer !== null) window.clearInterval(this.timer);
@@ -515,31 +531,41 @@ export class VoiceManager {
    * Troca o microfone sem renegociar: o nó de destino (e portanto a faixa que
    * sai) continua o mesmo, só a origem é substituída.
    */
-  async recoverMicrophone(): Promise<boolean> {
-    return this.outgoingStream ? this.switchInputDevice() : this.startMicrophone();
+  async recoverMicrophone(silent = false): Promise<boolean> {
+    if (!silent) this.micPermissionDenied = false;
+    return this.outgoingStream ? this.switchInputDevice(silent) : this.startMicrophone(silent);
   }
 
-  private async switchInputDevice(): Promise<boolean> {
+  private async switchInputDevice(silent = false): Promise<boolean> {
     if (!this.audioContext || !this.micGain) return false;
     const revision = ++this.inputRevision;
     try {
-      const raw = await captureMicrophone(this.settings);
+      const { stream: raw, usedFallback } = await captureMicrophoneWithFallback(this.settings);
       if (this.stopped || revision !== this.inputRevision) { raw.getTracks().forEach(t => t.stop()); return false; }
       this.micSource?.disconnect();
       this.rawStream?.getTracks().forEach((track) => track.stop());
 
       this.rawStream = raw;
+      this.inputAlive = true;
+      this.usingFallbackInput = usedFallback;
+      this.micPermissionDenied = false;
       this.watchInput(raw);
       this.micSource = this.audioContext.createMediaStreamSource(raw);
       // Volta para a entrada da cadeia, não direto no ganho: senão trocar de
       // microfone desligava a supressão sem ninguém notar.
       this.micSource.connect(this.suppression?.input ?? this.micGain);
+      this.syncInputRecovery();
       this.options.onInputReady();
       return true;
     } catch (error) {
       if (!this.stopped && revision === this.inputRevision) {
+        this.inputAlive = false;
+        this.usingFallbackInput = false;
+        const denied = isPermissionDenied(error);
+        this.micPermissionDenied = denied;
         this.options.onInputLost();
-        this.options.onError(describeMicError(error));
+        if (!silent || denied) this.options.onError(describeMicError(error));
+        this.syncInputRecovery();
       }
       return false;
     }
@@ -547,8 +573,77 @@ export class VoiceManager {
 
   private watchInput(stream: MediaStream): void {
     stream.getAudioTracks()[0]?.addEventListener('ended', () => {
-      if (!this.stopped && this.rawStream === stream) this.options.onInputLost();
+      if (this.stopped || this.rawStream !== stream) return;
+      this.inputAlive = false;
+      this.usingFallbackInput = false;
+      this.options.onInputLost();
+      this.syncInputRecovery();
+      // Tenta recuperar de imediato caso outro microfone já esteja ativo.
+      void this.tryAutoRecover();
     }, { once: true });
+  }
+
+  /**
+   * Mantém a detecção automática enquanto o microfone estiver desconectado ou
+   * rodando em fallback (ex.: headset desligado no botão físico).
+   */
+  private syncInputRecovery(): void {
+    if (this.stopped || this.micPermissionDenied) {
+      this.stopInputRecovery();
+      return;
+    }
+    const needsPoll = !this.inputAlive;
+    const needsDeviceWatch = !this.inputAlive || this.usingFallbackInput;
+
+    if (needsDeviceWatch && !this.deviceChangeListener && navigator.mediaDevices) {
+      this.deviceChangeListener = () => { void this.tryAutoRecover(); };
+      navigator.mediaDevices.addEventListener('devicechange', this.deviceChangeListener);
+    } else if (!needsDeviceWatch && this.deviceChangeListener && navigator.mediaDevices) {
+      navigator.mediaDevices.removeEventListener('devicechange', this.deviceChangeListener);
+      this.deviceChangeListener = null;
+    }
+
+    if (needsPoll && this.recoveryTimer === null) {
+      this.recoveryTimer = window.setInterval(() => {
+        void this.tryAutoRecover();
+      }, 2_500);
+    } else if (!needsPoll && this.recoveryTimer !== null) {
+      window.clearInterval(this.recoveryTimer);
+      this.recoveryTimer = null;
+    }
+  }
+
+  private stopInputRecovery(): void {
+    if (this.recoveryTimer !== null) {
+      window.clearInterval(this.recoveryTimer);
+      this.recoveryTimer = null;
+    }
+    if (this.deviceChangeListener && navigator.mediaDevices) {
+      navigator.mediaDevices.removeEventListener('devicechange', this.deviceChangeListener);
+      this.deviceChangeListener = null;
+    }
+  }
+
+  private async tryAutoRecover(): Promise<void> {
+    if (this.stopped || this.micPermissionDenied || this.recoveringInput || this.opening) return;
+    if (this.inputAlive && !this.usingFallbackInput) return;
+
+    this.recoveringInput = true;
+    try {
+      const devices = await navigator.mediaDevices?.enumerateDevices().catch(() => []);
+      if (this.stopped) return;
+      const inputs = devices.filter((device) => device.kind === 'audioinput');
+      if (inputs.length === 0) return;
+
+      // Se já estamos falando via fallback, só volta quando o preferido reaparecer.
+      if (this.inputAlive && this.usingFallbackInput) {
+        const preferred = this.settings.inputDeviceId;
+        if (!preferred || !inputs.some((device) => device.deviceId === preferred)) return;
+      }
+      await this.recoverMicrophone(true);
+    } finally {
+      this.recoveringInput = false;
+    }
   }
 
   private applyGain(): void {
@@ -773,6 +868,11 @@ function rms(data: Uint8Array): number {
     sum += value * value;
   }
   return Math.sqrt(sum / data.length);
+}
+
+function isPermissionDenied(error: unknown): boolean {
+  const name = error instanceof DOMException ? error.name : '';
+  return name === 'NotAllowedError' || name === 'SecurityError';
 }
 
 function describeMicError(error: unknown): string {

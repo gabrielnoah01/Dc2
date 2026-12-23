@@ -132,7 +132,7 @@ export function ServerScreen() {
         const output = kind === 'audiooutput';
         if (!(output ? media.devices.outputLost : media.devices.inputLost)) return null;
         return <div key={kind} role="status" className="flex items-center gap-3 bg-ink-800 px-4 py-2 text-sm">
-          {output ? 'Saída de áudio indisponível. A reprodução está pausada.' : 'Microfone indisponível.'}
+          {output ? 'Saída de áudio indisponível. A reprodução está pausada.' : 'Microfone desconectado. Procurando automaticamente…'}
           <select className="field" aria-label={output ? 'Escolher saída de áudio' : 'Escolher microfone'} value="choose"
             onChange={e => void media.recoverDevice(kind, e.target.value)}>
             <option value="choose" disabled>Usar outro dispositivo</option>

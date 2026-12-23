@@ -112,7 +112,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
         isHost,
         hostId,
         onSpeaking: setSpeakingIds,
-        onInputReady: () => { setMicReady(true); devices.setInputLost(false); },
+        onInputReady: () => { setMicReady(true); devices.setInputLost(false); setMediaError(null); },
         onInputLost: () => { setMicReady(false); devices.setInputLost(true); },
         onOutputLost: () => devices.setOutputLost(true),
         onMutedSpeech: () => {

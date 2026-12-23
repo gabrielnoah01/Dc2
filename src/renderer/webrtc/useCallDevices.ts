@@ -26,7 +26,7 @@ export function useCallDevices(micReady: boolean) {
         const list = await navigator.mediaDevices.enumerateDevices();
         if (!alive || ticket !== generation) return;
         setDevices(list);
-        if (input && !list.some(d => d.kind === 'audioinput' && d.deviceId === input)) setInputLost(true);
+        if (!micReady && input && !list.some(d => d.kind === 'audioinput' && d.deviceId === input)) setInputLost(true);
         const outputs = list.filter(d => d.kind === 'audiooutput');
         const alias = outputs.find(d => d.deviceId === (preferred || 'default'));
         const physical = outputs.find(d => d.groupId && d.groupId === alias?.groupId && !['default','communications'].includes(d.deviceId));
