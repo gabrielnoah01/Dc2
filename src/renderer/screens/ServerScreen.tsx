@@ -146,11 +146,15 @@ export function ServerScreen() {
       {(lastError || media.mediaError) && (
         <div className="flex items-center justify-between gap-4 bg-red-950/60 px-4 py-2 text-sm text-red-300">
           <span>{lastError ?? media.mediaError}</span>
-          {lastError && (
-            <button className="btn-ghost px-2 py-1 text-xs" onClick={() => setError(null)}>
-              ok
-            </button>
-          )}
+          <button
+            className="btn-ghost px-2 py-1 text-xs"
+            onClick={() => {
+              if (lastError) setError(null);
+              if (media.mediaError) media.clearMediaError();
+            }}
+          >
+            ok
+          </button>
         </div>
       )}
 

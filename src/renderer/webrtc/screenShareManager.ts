@@ -11,7 +11,7 @@ import {
   type WindowActivity,
 } from './quality';
 import { onRuntimeChange, runtime } from './runtime';
-import { excludesOwnAudio, nativeDisplayCapture } from './displayCapture';
+import { captureNativeSystemAudio, excludesOwnAudio, nativeDisplayCapture } from './displayCapture';
 
 /**
  * Quanto esperar antes de tratar uma faixa emudecida como acabada. Curto
@@ -71,6 +71,7 @@ export class ScreenShareManager {
   private readonly muteTimers = new Map<string, number>();
 
   private localStream: MediaStream | null = null;
+  private stopSystemAudio: (() => void) | null = null;
   private starting = false;
   /** Modo escolhido para a transmissão local (fluidez ou nitidez). */
   private presetId: SharePresetId = DEFAULT_PRESET;
@@ -313,23 +314,54 @@ export class ScreenShareManager {
       }
       const captureMode = runtime.performanceMode;
       const video = this.captureConstraints();
+      const useRustAudio = nativePicker && includeAudio && typeof window.only.startSystemAudio === 'function';
       // O WebView2 exige que o pedido comece no próprio clique do usuário.
-      const stream = nativePicker ? await nativeDisplayCapture(video, includeAudio)
+      // Quando usamos a captura WASAPI nativa em Rust, não pedimos áudio ao
+      // seletor do WebView2 — assim funciona para tela inteira e janelas sem
+      // precisar marcar uma segunda opção escondida no diálogo do Windows.
+      const stream = nativePicker ? await nativeDisplayCapture(video, includeAudio && !useRustAudio)
         : await navigator.mediaDevices.getDisplayMedia({ audio: includeAudio, video });
       if (this.stopped) {
         stream.getTracks().forEach((track) => track.stop());
         return false;
       }
 
+      if (nativePicker) {
+        void window.only.hideSharingIndicator?.().catch(() => undefined);
+      }
+
       const track = stream.getVideoTracks()[0];
-      const audio = stream.getAudioTracks()[0];
-      if (!track || (includeAudio && !audio)) {
+      if (!track) {
         stream.getTracks().forEach(item => item.stop());
-        throw new Error(!track ? 'A fonte escolhida não devolveu vídeo.'
-          : nativePicker ? 'O Windows não forneceu o som. Marque a opção de áudio no seletor ou desmarque Incluir som.'
+        throw new Error('A fonte escolhida não devolveu vídeo.');
+      }
+
+      if (useRustAudio) {
+        try {
+          const systemAudio = await captureNativeSystemAudio();
+          if (this.stopped) {
+            systemAudio.stop();
+            stream.getTracks().forEach(item => item.stop());
+            return false;
+          }
+          this.stopSystemAudio = systemAudio.stop;
+          stream.addTrack(systemAudio.track);
+        } catch (audioError) {
+          stream.getTracks().forEach(item => item.stop());
+          throw audioError instanceof Error
+            ? audioError
+            : new Error(typeof audioError === 'string' ? audioError : 'Não foi possível capturar o áudio do sistema.');
+        }
+      }
+
+      const audio = stream.getAudioTracks()[0];
+      if (includeAudio && !audio) {
+        stream.getTracks().forEach(item => item.stop());
+        throw new Error(nativePicker
+          ? 'O Windows não forneceu o som. Marque a opção de áudio no seletor ou desmarque Incluir som.'
           : 'O Windows não forneceu o som. Tente novamente ou desmarque Incluir som.');
       }
-      if (nativePicker && audio && !excludesOwnAudio(audio)) {
+      if (nativePicker && !useRustAudio && audio && !excludesOwnAudio(audio)) {
         stream.getTracks().forEach(item => item.stop());
         throw new Error('O Windows não conseguiu separar a conversa do Only. Tente outra fonte ou compartilhe sem som.');
       }
@@ -358,8 +390,14 @@ export class ScreenShareManager {
       this.options.onLocalStream(stream);
       return true;
     } catch (error) {
+      this.stopSystemAudio?.();
+      this.stopSystemAudio = null;
       if (this.localStream) this.stopSharing();
       if (this.stopped) return false;
+      // Usuário cancelou o seletor de tela: não é um erro para travar na tela.
+      if (error instanceof DOMException && error.name === 'NotAllowedError') {
+        return false;
+      }
       this.options.onError(
         error instanceof Error ? error.message : 'não foi possível capturar a tela',
       );
@@ -371,6 +409,8 @@ export class ScreenShareManager {
 
   /** Para de enviar a própria tela (mantém as conexões vivas). */
   stopSharing(): void {
+    this.stopSystemAudio?.();
+    this.stopSystemAudio = null;
     if (!this.localStream) return;
 
     for (const track of this.localStream.getTracks()) this.dropTrack(track);

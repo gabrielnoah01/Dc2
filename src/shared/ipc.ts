@@ -256,6 +256,8 @@ export interface OnlyApi {
   floatOnTop(value: boolean): Promise<void>;
   closeFloatingScreen?(): Promise<void>;
   toggleFloatingFullscreen?(): Promise<void>;
+  hideSharingIndicator?(): Promise<void>;
+  startSystemAudio?(onChunk: (pcm: ArrayBuffer) => void): Promise<() => Promise<void>>;
   getScreenSources(): Promise<ScreenSource[]>;
   /** Arma a fonte que o próximo `getDisplayMedia()` deve devolver. */
   selectScreenSource(sourceId: string, includeAudio?: boolean): Promise<boolean>;

@@ -69,3 +69,148 @@ pub fn toggle_floating_fullscreen(app: &AppHandle) -> tauri::Result<()> {
     }
     Ok(())
 }
+
+/// Oculta a barra flutuante nativa do WebView2 ("tauri.localhost está
+/// compartilhando sua tela.") criada pelo processo filho `msedgewebview2.exe`,
+/// sem interromper a captura.
+pub fn hide_sharing_indicator() {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..40 {
+                let hidden = tokio::task::spawn_blocking(windows_hide::hide_once)
+                    .await
+                    .unwrap_or(false);
+                if hidden {
+                    // Continua conferindo brevemente caso o Chromium recrie ou reexiba a barra.
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    let _ = tokio::task::spawn_blocking(windows_hide::hide_once).await;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
+mod windows_hide {
+    use std::collections::HashSet;
+    use windows::Win32::{
+        Foundation::{CloseHandle, HWND, LPARAM, RECT},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                TH32CS_SNAPPROCESS,
+            },
+            Threading::GetCurrentProcessId,
+        },
+        UI::WindowsAndMessaging::{
+            EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect,
+            GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, ShowWindow,
+            WS_EX_TOPMOST,
+        },
+    };
+    use windows_core::BOOL;
+
+    struct Context {
+        child_pids: HashSet<u32>,
+        hidden_any: bool,
+    }
+
+    fn collect_child_pids() -> HashSet<u32> {
+        let root = unsafe { GetCurrentProcessId() };
+        let mut pairs = Vec::<(u32, u32)>::new();
+        let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+            return HashSet::new();
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+            loop {
+                pairs.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                    break;
+                }
+            }
+        }
+        unsafe {
+            let _ = CloseHandle(snapshot);
+        }
+
+        let mut tree = HashSet::new();
+        tree.insert(root);
+        loop {
+            let before = tree.len();
+            for &(pid, ppid) in &pairs {
+                if tree.contains(&ppid) {
+                    tree.insert(pid);
+                }
+            }
+            if tree.len() == before {
+                break;
+            }
+        }
+        tree.remove(&root);
+        tree
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lparam.0 as *mut Context) };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if !ctx.child_pids.contains(&pid) {
+            return BOOL(1);
+        }
+
+        let mut cls_buf = [0u16; 64];
+        let cls_len = unsafe { GetClassNameW(hwnd, &mut cls_buf) }.max(0) as usize;
+        let cls = String::from_utf16_lossy(&cls_buf[..cls_len]);
+        if !cls.starts_with("Chrome_WidgetWin_") {
+            return BOOL(1);
+        }
+
+        let mut txt_buf = [0u16; 256];
+        let txt_len = unsafe { GetWindowTextW(hwnd, &mut txt_buf) }.max(0) as usize;
+        let title = String::from_utf16_lossy(&txt_buf[..txt_len]).to_ascii_lowercase();
+
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            return BOOL(1);
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        let topmost = (ex_style & WS_EX_TOPMOST.0) != 0;
+
+        let is_sharing_bar = title.contains("tauri.localhost")
+            || (topmost && (20..=96).contains(&height) && (180..=900).contains(&width));
+        if is_sharing_bar {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            ctx.hidden_any = true;
+        }
+        BOOL(1)
+    }
+
+    pub fn hide_once() -> bool {
+        let child_pids = collect_child_pids();
+        if child_pids.is_empty() {
+            return false;
+        }
+        let mut ctx = Context {
+            child_pids,
+            hidden_any: false,
+        };
+        let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut Context as isize)) };
+        ctx.hidden_any
+    }
+}

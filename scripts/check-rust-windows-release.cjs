@@ -206,6 +206,8 @@ async function prepareLegacyFixture(scratch, feed, installed, profile, upgrade) 
   });
   await until(() => access(join(installed, '.only-installed')).then(() => true, () => false),
     'O instalador Rust não reaproveitou o diretório da versão Electron');
+  await delay(2500);
+  await stopBinary(binary);
   console.log('Electron 0.1.15 baixou e instalou o pacote Rust em seu diretório original');
 }
 

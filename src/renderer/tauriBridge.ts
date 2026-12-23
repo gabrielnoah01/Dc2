@@ -69,6 +69,38 @@ if (usesTauri) {
     floatOnTop: enabled => call('floatOnTop', enabled),
     closeFloatingScreen: () => call('floatClose'),
     toggleFloatingFullscreen: () => call('floatToggleFullscreen'),
+    hideSharingIndicator: () => call('hideSharingIndicator'),
+    startSystemAudio: async (onChunk) => {
+      const url = await invoke<string>('start_system_audio');
+      const socket = new WebSocket(url);
+      socket.binaryType = 'arraybuffer';
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          socket.close();
+          reject(new Error('Tempo esgotado ao conectar ao canal de áudio do sistema.'));
+        }, 5000);
+        socket.addEventListener('open', () => {
+          window.clearTimeout(timer);
+          resolve();
+        }, { once: true });
+        socket.addEventListener('error', () => {
+          window.clearTimeout(timer);
+          reject(new Error('Não foi possível conectar ao canal de áudio do sistema.'));
+        }, { once: true });
+      });
+      socket.addEventListener('message', (event) => {
+        if (event.data instanceof ArrayBuffer) {
+          onChunk(event.data);
+        }
+      });
+      let stopped = false;
+      return async () => {
+        if (stopped) return;
+        stopped = true;
+        socket.close();
+        await invoke('stop_system_audio').catch(() => undefined);
+      };
+    },
     getScreenSources: async () => [],
     selectScreenSource: async () => false,
     checkUpdate: () => call('checkUpdate'),

@@ -38,6 +38,7 @@ interface MediaSession {
   /** Telas das outras pessoas — várias ao mesmo tempo é normal. */
   remoteScreens: RemoteScreen[];
   mediaError: string | null;
+  clearMediaError(): void;
   /** Como a rede está indo agora — atualiza sozinho enquanto a sessão vive. */
   health: NetHealth;
   toggleMute(): void;
@@ -297,6 +298,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
   const startShare = useCallback(async (sourceId: string | null, preset: SharePresetId, includeAudio: boolean) => {
     const screen = screenRef.current;
     if (!screen) return;
+    setMediaError(null);
     const ok = await screen.start(sourceId, preset, includeAudio);
     if (ok) { setPreset(preset); await window.only.setScreenShare(true); }
   }, []);
@@ -353,6 +355,7 @@ export function useMediaSession({ role, selfId, participants }: SessionInfo): Me
       localScreen,
       remoteScreens,
       mediaError,
+      clearMediaError: () => setMediaError(null),
       health,
       toggleMute,
       toggleDeafen,

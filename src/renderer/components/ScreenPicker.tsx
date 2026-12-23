@@ -179,9 +179,9 @@ export function ScreenPicker({ listSources, onConfirm, onCancel }: Props) {
           <label className="flex items-center gap-2 text-sm text-slate-200">
             <input type="checkbox" checked={includeAudio} onChange={e => setIncludeAudio(e.target.checked)} />
             Incluir som
-            <span className="text-xs text-slate-400">{nativePicker
-              ? 'Marque também a opção de áudio no seletor. A conversa do Only fica de fora.'
-              : 'Compartilha o áudio dos outros aplicativos abertos. A conversa do Only fica de fora.'}</span>
+            <span className="text-xs text-slate-400">
+              Compartilha o áudio dos outros aplicativos abertos. A conversa do Only fica de fora.
+            </span>
           </label>
         )}
 

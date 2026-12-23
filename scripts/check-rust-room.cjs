@@ -65,7 +65,7 @@ async function launch(executable, profile, prefs, children) {
     const { error, result } = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         socket.off('message', receive);
-        reject(new Error('Tempo esgotado no comando ' + method));
+        reject(new Error('Tempo esgotado no comando ' + method + ': ' + String(params?.expression ?? '').slice(0, 120)));
       }, 10_000);
       function receive(raw) {
         const response = JSON.parse(raw);
@@ -138,6 +138,7 @@ async function main() {
     await guest(fill('#only-invite', '127.0.0.1:' + port + '#' + room.data.token));
     await guest(click('Entrar no servidor'));
     await until(() => host("document.body.innerText.includes('Convidado Rust')"), 'O convidado não apareceu na sala.');
+    await until(() => guest("document.body.innerText.includes('Chat da sala')"), 'A sala do convidado não abriu.');
     const message = 'Mensagem de teste na sala Rust';
     await guest('window.only.sendChat({ text: ' + JSON.stringify(message) + ' })');
     await until(() => host('document.body.innerText.includes(' + JSON.stringify(message) + ')'), 'O chat não chegou ao host.');
@@ -198,18 +199,29 @@ async function main() {
       return canvas.captureStream(60);
     };`);
     await host(click('Compartilhar tela'));
+    await until(() => host("Array.from(document.querySelectorAll('button')).some(b => b.textContent.trim() === 'Escolher tela ou janela')"),
+      'O seletor de compartilhamento não abriu.');
+    await host(`(() => {
+      const box = Array.from(document.querySelectorAll('label'))
+        .find(l => l.textContent.includes('Incluir som'))
+        ?.querySelector('input[type="checkbox"]');
+      if (box && !box.checked) box.click();
+    })()`);
     await host(click('Escolher tela ou janela'));
     const video = await until(() => guest(`(async () => {
       for (const peer of window.testPeers) {
         for (const sample of (await peer.getStats()).values()) {
-          if (sample.type === 'inbound-rtp' && sample.kind === 'video' && sample.framesDecoded >= 20) {
+          if (sample.type === 'inbound-rtp' && sample.kind === 'video' &&
+              sample.framesDecoded >= 20 && sample.frameWidth === 1280 && sample.frameHeight === 720) {
             return { width: sample.frameWidth, height: sample.frameHeight };
           }
         }
       }
       return null;
-    })()`), 'O convidado não decodificou o compartilhamento de tela.');
+    })()`), 'O convidado não decodificou o compartilhamento de tela em 720p.');
     assert.deepEqual(video, { width: 1280, height: 720 });
+    await until(() => guest("Array.from(document.querySelectorAll('button')).some(b => b.textContent.trim() === 'Só áudio')"),
+      'O áudio nativo da transmissão de tela não chegou ao convidado.');
     await host(click('Parar de compartilhar'));
     await host('clearInterval(window.testFrameTimer)');
     await guest('window.only.leave()');

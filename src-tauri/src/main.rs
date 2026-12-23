@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_capture;
 mod media;
 mod network;
 mod shell;
 mod storage;
 mod updater;
 
+use audio_capture::SystemAudio;
 use chrono::Local;
 use network::Network;
 use serde_json::{Value, json};
@@ -88,6 +90,10 @@ async fn only_request(
             media::toggle_floating_fullscreen(&app).map_err(|error| error.to_string())?;
             Value::Null
         }
+        "hideSharingIndicator" => {
+            media::hide_sharing_indicator();
+            Value::Null
+        }
         "checkUpdate" => updater.check(&app).await,
         "getUpdateStatus" => updater.status(),
         "installUpdate" => {
@@ -127,13 +133,47 @@ async fn only_request(
                 .map_err(|error| error.to_string())?;
             Value::Null
         }
-        _ => network
-            .inner()
-            .dispatch(&method, payload)
-            .await
-            .ok_or_else(|| "Ação desconhecida.".to_owned())?,
+        _ => {
+            if method == "setScreenShare" {
+                if payload == true {
+                    media::hide_sharing_indicator();
+                } else {
+                    app.state::<SystemAudio>().stop();
+                }
+            } else if method == "leave" {
+                app.state::<SystemAudio>().stop();
+            }
+            network
+                .inner()
+                .dispatch(&method, payload)
+                .await
+                .ok_or_else(|| "Ação desconhecida.".to_owned())?
+        }
     };
     Ok(response)
+}
+
+#[tauri::command]
+async fn start_system_audio(
+    window: WebviewWindow,
+    audio: State<'_, SystemAudio>,
+) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Janela inválida.".to_owned());
+    }
+    audio.start().await
+}
+
+#[tauri::command]
+async fn stop_system_audio(
+    window: WebviewWindow,
+    audio: State<'_, SystemAudio>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Janela inválida.".to_owned());
+    }
+    audio.stop();
+    Ok(())
 }
 
 #[tauri::command]
@@ -202,6 +242,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(Arc::clone(&storage));
     app.manage(shell::Shell::new(isolated));
     app.manage(Updater::new());
+    app.manage(SystemAudio::default());
 
     let emit_app = app.handle().clone();
     let data_app = app.handle().clone();
@@ -301,7 +342,12 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![only_request, save_clip])
+        .invoke_handler(tauri::generate_handler![
+            only_request,
+            save_clip,
+            start_system_audio,
+            stop_system_audio
+        ])
         .setup(setup)
         .build(tauri::generate_context!())
         .expect("Não foi possível iniciar o Only");
@@ -315,6 +361,9 @@ fn main() {
             api.prevent_exit();
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
+                if let Some(audio) = app.try_state::<SystemAudio>() {
+                    audio.stop();
+                }
                 if let Some(network) = app.try_state::<Arc<Network>>() {
                     let _ = tokio::time::timeout(Duration::from_secs(3), network.shutdown()).await;
                 }
