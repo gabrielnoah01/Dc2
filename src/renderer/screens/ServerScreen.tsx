@@ -10,6 +10,8 @@ import { JoinRequests } from '../components/JoinRequests';
 import { Icon } from '../components/Icons';
 import { ClipButton } from '../components/ClipButton';
 import { useSettings } from '../state/settings';
+import { useLocalActivity } from '../state/activity';
+import { toWireProfile } from '@shared/profile';
 import type { ChatPayload } from '@shared/ipc';
 import type { ChatQuote, Participant } from '@shared/protocol';
 
@@ -31,11 +33,26 @@ export function ServerScreen() {
 
   const media = useMediaSession({ role, selfId, participants });
   const setSettingsOpen = useSettings((s) => s.setOpen);
+  const profileSettings = useSettings((s) => s.settings.profile);
+  const localActivity = useLocalActivity((s) => s.activity);
   const clipSeconds = useSettings(s => s.settings.app.clipBufferSeconds);
   const clipping = clipSeconds !== 0;
   useEffect(() => {
     if (selfId) void window.only.setClipBuffer(clipping).catch(() => undefined);
   }, [selfId, clipping]);
+
+  // Sincroniza avatar, bio, status e atividade detectada (jogos / Spotify) com a sala.
+  useEffect(() => {
+    if (!selfId) return;
+    const hideActivity = profileSettings.status === 'invisible';
+    void window.only
+      .updateProfilePresence({
+        profile: toWireProfile(profileSettings),
+        activity: hideActivity ? null : localActivity.primary,
+        listening: hideActivity ? null : localActivity.music,
+      })
+      .catch(() => undefined);
+  }, [selfId, profileSettings, localActivity]);
   const [leaving, setLeaving] = useState(false);
 
   const isHost = role === 'host';
@@ -172,6 +189,7 @@ export function ServerScreen() {
             pointers={media.pointers} onPoint={media.point} onFloat={media.setFloating} tiles={tiles} stats={media.health.screens} onUnwatched={media.setUnwatched} deafened={media.deafened} />
           <ChatPanel
             messages={messages}
+            participants={participants}
             selfId={selfId}
             compact={sharing}
             onSend={sendChat}

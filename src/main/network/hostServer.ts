@@ -14,6 +14,12 @@ import {
 } from '../../shared/protocol';
 import type { ApprovalMode, JoinRequest } from '../../shared/ipc';
 import {
+  sanitizeActivity,
+  sanitizeParticipantProfile,
+  type ParticipantProfile,
+  type UserActivity,
+} from '../../shared/profile';
+import {
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
   MAX_CHAT_LENGTH,
@@ -35,6 +41,9 @@ interface Connection {
   replying?: boolean;
   quoteStart?: number;
   clipBuffer?: boolean;
+  profile?: ParticipantProfile;
+  activity?: UserActivity | null;
+  listening?: UserActivity | null;
   /** Descarta quem abre o socket e some sem se apresentar. */
   joinTimer: NodeJS.Timeout | null;
   /**
@@ -107,6 +116,9 @@ export class HostServer {
   private pin: ChatQuote | null = null;
   private pinRevision = 0;
   private hostClipBuffer = false;
+  private hostProfile: ParticipantProfile = {};
+  private hostActivity: UserActivity | null = null;
+  private hostListening: UserActivity | null = null;
 
   get pinnedMessage(): ChatQuote | null { return this.pin; }
   get inviteToken(): string { return this.token; }
@@ -129,6 +141,36 @@ export class HostServer {
     if (this.hostClipBuffer === active) return;
     this.hostClipBuffer = active;
     this.emitParticipants();
+  }
+
+  updateHostProfile(payload: {
+    profile?: unknown;
+    activity?: unknown;
+    listening?: unknown;
+  }): void {
+    let changed = false;
+    if ('profile' in payload) {
+      const next = sanitizeParticipantProfile(payload.profile);
+      if (JSON.stringify(next) !== JSON.stringify(this.hostProfile)) {
+        this.hostProfile = next;
+        changed = true;
+      }
+    }
+    if ('activity' in payload) {
+      const next = sanitizeActivity(payload.activity);
+      if (JSON.stringify(next) !== JSON.stringify(this.hostActivity)) {
+        this.hostActivity = next;
+        changed = true;
+      }
+    }
+    if ('listening' in payload) {
+      const next = sanitizeActivity(payload.listening);
+      if (JSON.stringify(next) !== JSON.stringify(this.hostListening)) {
+        this.hostListening = next;
+        changed = true;
+      }
+    }
+    if (changed) this.emitParticipants();
   }
 
   async setPin(id: string | null): Promise<boolean> {
@@ -404,6 +446,33 @@ export class HostServer {
         }
         break;
 
+      case 'profile:update': {
+        let changed = false;
+        if ('profile' in message) {
+          const next = sanitizeParticipantProfile(message.profile);
+          if (JSON.stringify(next) !== JSON.stringify(connection.profile ?? {})) {
+            connection.profile = Object.keys(next).length > 0 ? next : undefined;
+            changed = true;
+          }
+        }
+        if ('activity' in message) {
+          const next = sanitizeActivity(message.activity);
+          if (JSON.stringify(next) !== JSON.stringify(connection.activity ?? null)) {
+            connection.activity = next;
+            changed = true;
+          }
+        }
+        if ('listening' in message) {
+          const next = sanitizeActivity(message.listening);
+          if (JSON.stringify(next) !== JSON.stringify(connection.listening ?? null)) {
+            connection.listening = next;
+            changed = true;
+          }
+        }
+        if (changed) this.emitParticipants();
+        break;
+      }
+
       case 'chat:send': {
         const chat = this.buildMessage(
           connection.id,
@@ -655,11 +724,27 @@ export class HostServer {
 
   private participants(): Participant[] {
     const list: Participant[] = [
-      { id: this.hostId, username: this.hostUsername, isHost: true, clipBuffer: this.hostClipBuffer },
+      {
+        id: this.hostId,
+        username: this.hostUsername,
+        isHost: true,
+        clipBuffer: this.hostClipBuffer,
+        ...(Object.keys(this.hostProfile).length > 0 ? { profile: this.hostProfile } : {}),
+        ...(this.hostActivity ? { activity: this.hostActivity } : {}),
+        ...(this.hostListening ? { listening: this.hostListening } : {}),
+      },
     ];
     for (const connection of this.connections.values()) {
       if (connection.joined) {
-        list.push({ id: connection.id, username: connection.username, isHost: false, clipBuffer: connection.clipBuffer });
+        list.push({
+          id: connection.id,
+          username: connection.username,
+          isHost: false,
+          clipBuffer: connection.clipBuffer,
+          ...(connection.profile ? { profile: connection.profile } : {}),
+          ...(connection.activity ? { activity: connection.activity } : {}),
+          ...(connection.listening ? { listening: connection.listening } : {}),
+        });
       }
     }
     return list;

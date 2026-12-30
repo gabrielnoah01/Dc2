@@ -1,6 +1,6 @@
 [package]
 name = "only"
-version = "0.2.2"
+version = "0.3.0"
 description = "Chat, voz e compartilhamento de tela entre amigos"
 edition = "2024"
 

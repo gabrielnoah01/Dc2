@@ -8,12 +8,24 @@ import {
   type Settings,
 } from '@shared/settings';
 
+export type SettingsTab =
+  | 'profile'
+  | 'audio'
+  | 'chat'
+  | 'shortcuts'
+  | 'screen'
+  | 'people'
+  | 'network'
+  | 'app';
+
 interface SettingsState {
   settings: Settings;
   loaded: boolean;
   /** Tela de configurações aberta por cima de tudo. */
   open: boolean;
-  setOpen(open: boolean): void;
+  activeTab: SettingsTab;
+  setOpen(open: boolean, tab?: SettingsTab): void;
+  setActiveTab(tab: SettingsTab): void;
   /** Ecoa o que o main mandou, sem regravar. */
   receive(settings: Settings): void;
   /** Salva um patch (o main persiste e devolve o estado completo). */
@@ -28,8 +40,15 @@ export const useSettings = create<SettingsState>((set, get) => ({
   settings: DEFAULT_SETTINGS,
   loaded: false,
   open: false,
+  activeTab: 'profile',
 
-  setOpen: (open) => set({ open }),
+  setOpen: (open, tab) =>
+    set((state) => ({
+      open,
+      activeTab: tab ?? state.activeTab,
+    })),
+
+  setActiveTab: (activeTab) => set({ activeTab }),
 
   receive: (settings) => set({ settings, loaded: true }),
 

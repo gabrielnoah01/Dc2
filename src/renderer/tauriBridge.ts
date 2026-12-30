@@ -112,6 +112,9 @@ if (usesTauri) {
     testShortcut: accelerator => call('testShortcut', accelerator),
     decideJoin: (id, accept) => call('decideJoin', { id, accept }),
     listJoinRequests: () => call('listJoinRequests'),
+    openExternal: url => call('openExternal', url),
+    getLocalActivity: () => call('getLocalActivity'),
+    updateProfilePresence: payload => call('updateProfilePresence', payload),
     onParticipants: handler => subscribe(IPC_EVENT.participants, handler),
     onPin: handler => subscribe(IPC_EVENT.pin, handler),
     onChat: handler => subscribe(IPC_EVENT.chat, handler),
@@ -131,6 +134,7 @@ if (usesTauri) {
     onConnection: handler => subscribe(IPC_EVENT.connection, handler),
     onManagedIce: handler => subscribe(IPC_EVENT.managedIce, handler),
     onInviteActivated: handler => subscribe(IPC_EVENT.inviteActivated, handler),
+    onLocalActivity: handler => subscribe(IPC_EVENT.localActivity, handler),
   };
   window.only = api;
 }

@@ -30,6 +30,9 @@ struct Peer {
     first: Option<String>,
     searching: bool,
     clips: bool,
+    profile: Value,
+    activity: Value,
+    listening: Value,
 }
 
 pub struct Host {
@@ -52,6 +55,9 @@ struct Room {
     pin: Value,
     quotes: std::collections::VecDeque<(String, u64, Value)>,
     clips: bool,
+    profile: Value,
+    activity: Value,
+    listening: Value,
 }
 
 impl Host {
@@ -87,6 +93,9 @@ impl Host {
                 pin: Value::Null,
                 quotes: Default::default(),
                 clips: false,
+                profile: Value::Null,
+                activity: Value::Null,
+                listening: Value::Null,
             }),
         });
         let running = host.clone();
@@ -155,6 +164,9 @@ impl Host {
                     first: None,
                     searching: false,
                     clips: false,
+                    profile: Value::Null,
+                    activity: Value::Null,
+                    listening: Value::Null,
                 },
             );
         }
@@ -276,12 +288,16 @@ impl Host {
     }
 
     fn participants(&self, room: &Room) -> Value {
-        let mut people = vec![json!({
+        let mut host_entry = json!({
             "id": self.id, "username": room.username, "isHost": true, "clipBuffer": room.clips
-        })];
+        });
+        attach_presence(&mut host_entry, &room.profile, &room.activity, &room.listening);
+        let mut people = vec![host_entry];
         people.extend(room.peers.iter().filter_map(|(id, peer)| {
             let username = peer.joined.as_ref()?;
-            Some(json!({"id": id, "username": username, "isHost": false, "clipBuffer": peer.clips}))
+            let mut entry = json!({"id": id, "username": username, "isHost": false, "clipBuffer": peer.clips});
+            attach_presence(&mut entry, &peer.profile, &peer.activity, &peer.listening);
+            Some(entry)
         }));
         Value::Array(people)
     }
@@ -352,6 +368,35 @@ impl Host {
         let mut room = self.room();
         if room.clips != active {
             room.clips = active;
+            self.presence(&room);
+        }
+    }
+
+    pub fn update_profile(&self, payload: &Value) {
+        let mut room = self.room();
+        let mut changed = false;
+        if let Some(profile) = payload.get("profile") {
+            let clean = sanitize_wire_profile(profile);
+            if room.profile != clean {
+                room.profile = clean;
+                changed = true;
+            }
+        }
+        if let Some(activity) = payload.get("activity") {
+            let clean = sanitize_wire_activity(activity);
+            if room.activity != clean {
+                room.activity = clean;
+                changed = true;
+            }
+        }
+        if let Some(listening) = payload.get("listening") {
+            let clean = sanitize_wire_activity(listening);
+            if room.listening != clean {
+                room.listening = clean;
+                changed = true;
+            }
+        }
+        if changed {
             self.presence(&room);
         }
     }
@@ -670,6 +715,33 @@ impl Host {
                     }
                 }
             }
+            "profile:update" => {
+                let mut changed = false;
+                if let Some(profile) = message.get("profile") {
+                    let clean = sanitize_wire_profile(profile);
+                    if peer.profile != clean {
+                        peer.profile = clean;
+                        changed = true;
+                    }
+                }
+                if let Some(activity) = message.get("activity") {
+                    let clean = sanitize_wire_activity(activity);
+                    if peer.activity != clean {
+                        peer.activity = clean;
+                        changed = true;
+                    }
+                }
+                if let Some(listening) = message.get("listening") {
+                    let clean = sanitize_wire_activity(listening);
+                    if peer.listening != clean {
+                        peer.listening = clean;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.presence(&room);
+                }
+            }
             "screenshare:start" => self.share(&mut room, id, true),
             "screenshare:stop" => self.share(&mut room, id, false),
             "leave" => queue_frame(peer, close(1000, "saiu")),
@@ -763,6 +835,124 @@ fn quote(message: &Value) -> Value {
 
 pub fn clean_name(name: &str) -> String {
     limited(&name.split_whitespace().collect::<Vec<_>>().join(" "), 24)
+}
+
+fn attach_presence(entry: &mut Value, profile: &Value, activity: &Value, listening: &Value) {
+    if profile.is_object() && !profile.as_object().is_none_or(|map| map.is_empty()) {
+        entry["profile"] = profile.clone();
+    }
+    if activity.is_object() {
+        entry["activity"] = activity.clone();
+    }
+    if listening.is_object() {
+        entry["listening"] = listening.clone();
+    }
+}
+
+fn sanitize_wire_profile(value: &Value) -> Value {
+    let Some(obj) = value.as_object() else {
+        return Value::Null;
+    };
+    let mut clean = serde_json::Map::new();
+    if let Some(avatar) = obj.get("avatar").and_then(Value::as_str) {
+        let valid = matches!(
+            avatar,
+            "preset:aurora"
+                | "preset:nebula"
+                | "preset:forest"
+                | "preset:sunset"
+                | "preset:midnight"
+                | "preset:volt"
+                | "preset:sakura"
+                | "preset:crimson"
+        ) || (avatar.len() <= 220_000
+            && (avatar.starts_with("data:image/webp;base64,")
+                || avatar.starts_with("data:image/png;base64,")
+                || avatar.starts_with("data:image/jpeg;base64,")));
+        if valid {
+            clean.insert("avatar".to_owned(), json!(avatar));
+        }
+    }
+    if let Some(bio) = obj.get("bio").and_then(Value::as_str) {
+        let bio = limited(bio.replace("\r\n", "\n").replace('\r', "\n").trim(), 190);
+        if !bio.is_empty() {
+            clean.insert("bio".to_owned(), json!(bio));
+        }
+    }
+    if let Some(status_text) = obj.get("customStatus").and_then(Value::as_str) {
+        let status_text = limited(
+            &status_text.split_whitespace().collect::<Vec<_>>().join(" "),
+            60,
+        );
+        if !status_text.is_empty() {
+            clean.insert("customStatus".to_owned(), json!(status_text));
+        }
+    }
+    if let Some(pronouns) = obj.get("pronouns").and_then(Value::as_str) {
+        let pronouns = limited(
+            &pronouns.split_whitespace().collect::<Vec<_>>().join(" "),
+            24,
+        );
+        if !pronouns.is_empty() {
+            clean.insert("pronouns".to_owned(), json!(pronouns));
+        }
+    }
+    if let Some(status) = obj.get("status").and_then(Value::as_str)
+        && matches!(status, "online" | "away" | "busy" | "invisible")
+    {
+        clean.insert("status".to_owned(), json!(status));
+    }
+    if let Some(accent) = obj.get("accentColor").and_then(Value::as_str) {
+        let valid_preset = matches!(
+            accent,
+            "indigo" | "violet" | "cyan" | "emerald" | "rose" | "amber" | "crimson" | "slate"
+        );
+        let valid_hex = accent.len() == 7
+            && accent.starts_with('#')
+            && accent[1..].bytes().all(|byte| byte.is_ascii_hexdigit());
+        if valid_preset || valid_hex {
+            clean.insert("accentColor".to_owned(), json!(accent));
+        }
+    }
+    if clean.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(clean)
+    }
+}
+
+fn sanitize_wire_activity(value: &Value) -> Value {
+    let Some(obj) = value.as_object() else {
+        return Value::Null;
+    };
+    let Some(kind) = obj
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|kind| matches!(*kind, "playing" | "listening" | "watching" | "creating"))
+    else {
+        return Value::Null;
+    };
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|s| limited(&s.split_whitespace().collect::<Vec<_>>().join(" "), 64))
+        .unwrap_or_default();
+    if name.is_empty() {
+        return Value::Null;
+    }
+    let mut clean = json!({ "kind": kind, "name": name });
+    if let Some(details) = obj
+        .get("details")
+        .and_then(Value::as_str)
+        .map(|s| limited(&s.split_whitespace().collect::<Vec<_>>().join(" "), 120))
+        .filter(|s| !s.is_empty())
+    {
+        clean["details"] = json!(details);
+    }
+    if let Some(started_at) = obj.get("startedAt").and_then(Value::as_u64).filter(|v| *v > 0) {
+        clean["startedAt"] = json!(started_at);
+    }
+    clean
 }
 
 fn limited(text: &str, utf16_units: usize) -> String {

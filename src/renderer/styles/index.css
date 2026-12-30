@@ -39,6 +39,7 @@
   }
 
   input,
+  textarea,
   button,
   select {
     @apply outline-none;

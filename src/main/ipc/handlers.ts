@@ -1,5 +1,7 @@
 import { isMainWindow } from '../window';
-import { BrowserWindow, dialog, ipcMain } from 'electron';
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { isSafeExternalUrl } from '../../shared/chatLinks';
+import type { ParticipantProfile, UserActivity } from '../../shared/profile';
 import { writeFile } from 'node:fs/promises';
 import { listScreenSources, selectScreenSource } from '../screenSource';
 import { checkForUpdates, checkForUpdatesInBackground, getUpdateStatus, installUpdate } from '../updater';
@@ -477,6 +479,31 @@ export function registerIpcHandlers(): void {
   });
   ipcMain.handle(IPC.testShortcut, (_event, accelerator: string) =>
     testShortcut(accelerator),
+  );
+  ipcMain.handle(IPC.openExternal, async (_event, url: string) => {
+    if (typeof url !== 'string' || !isSafeExternalUrl(url.trim())) return false;
+    try {
+      await shell.openExternal(url.trim());
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  ipcMain.handle(IPC.getLocalActivity, () => ({ primary: null, music: null }));
+  ipcMain.handle(
+    IPC.updateProfilePresence,
+    (
+      _event,
+      payload: {
+        profile?: ParticipantProfile;
+        activity?: UserActivity | null;
+        listening?: UserActivity | null;
+      },
+    ) => {
+      if (!session || !payload || typeof payload !== 'object') return;
+      if (session.host) session.host.updateHostProfile(payload);
+      else session.guest?.send({ type: 'profile:update', ...payload });
+    },
   );
 }
 

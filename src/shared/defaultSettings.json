@@ -68,5 +68,15 @@
     "minimizeToTray": true,
     "checkUpdates": true
   },
+  "profile": {
+    "avatar": "",
+    "bio": "",
+    "customStatus": "",
+    "pronouns": "",
+    "status": "online",
+    "accentColor": "indigo",
+    "shareActivity": true,
+    "shareMusic": true
+  },
   "peers": {}
 }

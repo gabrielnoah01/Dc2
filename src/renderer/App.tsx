@@ -7,6 +7,7 @@ import { ReconnectBanner } from './components/ReconnectBanner';
 import { Splash } from './components/Splash';
 import { TitleBar } from './components/TitleBar';
 import { initSettings, useSettings } from './state/settings';
+import { useLocalActivity } from './state/activity';
 import { applyRuntimeSettings, applyRoomFeatures, applyManagedIce } from './webrtc/runtime';
 import { playCue } from './sounds';
 
@@ -99,11 +100,13 @@ export function App() {
       window.only.onConnection(applyConnectionUpdate),
       window.only.onManagedIce(applyManagedIce),
       window.only.onSettings(receiveSettings),
+      window.only.onLocalActivity((activity) => useLocalActivity.getState().setActivity(activity)),
       window.only.onHistory(setHistory),
       window.only.onAttachment(({ messageId, dataUrl }) =>
         setAttachmentData(messageId, dataUrl),
       ),
     ];
+    void useLocalActivity.getState().refresh();
     void window.only.getUpdateStatus().then((status) => {
       if (listening && !receivedUpdateEvent) setUpdate(status);
     }).catch(() => undefined);

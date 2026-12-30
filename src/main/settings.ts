@@ -4,6 +4,7 @@ import { app, BrowserWindow } from 'electron';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DEFAULT_SETTINGS, mergeSettings, updateAudioSettings, sanitizeIceServers, type Settings } from '../shared/settings';
+import { sanitizeProfileSettings } from '../shared/profile';
 
 /**
  * Persistência das preferências, em JSON dentro de `userData`.
@@ -57,6 +58,9 @@ export function updateSettings(patch: SettingsPatch): Settings {
       clipBufferSeconds: patch.app?.clipBufferSeconds === undefined ? current.app.clipBufferSeconds
         : patch.app.clipBufferSeconds === 30 || patch.app.clipBufferSeconds === 60 ? patch.app.clipBufferSeconds : 0,
     },
+    profile: patch.profile
+      ? sanitizeProfileSettings({ ...current.profile, ...patch.profile }, current.profile)
+      : current.profile,
     // `peers` é substituído inteiro quando vem: é assim que dá para remover uma
     // pessoa da lista em vez de só sobrescrever.
     peers: patch.peers

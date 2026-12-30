@@ -11,6 +11,49 @@ import type { OutgoingAttachment } from '@shared/ipc';
 
 /** Maior lado da imagem depois do redimensionamento. */
 const MAX_DIMENSION = 1920;
+const AVATAR_SIZE = 160;
+const MAX_AVATAR_BYTES = 128 * 1024;
+
+/**
+ * Redimensiona e recorta um avatar quadrado (160x160 WebP) para viajar rápido
+ * pela rede e não inflar o `settings.json`.
+ */
+export async function compressAvatar(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Escolha um arquivo de imagem (PNG, JPG ou WebP).');
+  }
+
+  const bitmap = await createImageBitmap(file);
+  try {
+    const side = Math.min(bitmap.width, bitmap.height);
+    const sx = Math.floor((bitmap.width - side) / 2);
+    const sy = Math.floor((bitmap.height - side) / 2);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = AVATAR_SIZE;
+    canvas.height = AVATAR_SIZE;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Não foi possível processar a imagem.');
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(bitmap, sx, sy, side, side, 0, 0, AVATAR_SIZE, AVATAR_SIZE);
+
+    let quality = 0.85;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const dataUrl = canvas.toDataURL('image/webp', quality);
+      if (dataUrl.startsWith('data:image/webp;base64,') && estimateBytes(dataUrl) <= MAX_AVATAR_BYTES) {
+        return dataUrl;
+      }
+      quality *= 0.72;
+    }
+
+    const fallback = canvas.toDataURL('image/jpeg', 0.75);
+    if (estimateBytes(fallback) <= MAX_AVATAR_BYTES) return fallback;
+    throw new Error('A imagem ficou grande demais mesmo reduzida. Tente outra foto.');
+  } finally {
+    bitmap.close();
+  }
+}
 
 export async function compressImage(
   file: File,

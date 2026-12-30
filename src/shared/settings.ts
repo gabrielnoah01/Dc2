@@ -9,6 +9,9 @@ import defaultSettings from './defaultSettings.json';
  * continuam abrindo sem quebrar.
  */
 import { MAX_ICE_SERVERS } from './constants';
+import { sanitizeProfileSettings, type ProfileSettings } from './profile';
+
+export type { ProfileSettings };
 
 export type SharePresetId = 'fluid' | 'sharp';
 
@@ -251,6 +254,7 @@ export interface Settings {
   network: NetworkSettings;
   security: SecuritySettings;
   app: AppSettings;
+  profile: ProfileSettings;
   /** Por nome de usuário — ids mudam a cada sessão, nomes não. */
   peers: Record<string, PeerSettings>;
 }
@@ -289,6 +293,7 @@ export function mergeSettings(stored: unknown): Settings {
       clipBufferSeconds: source.app?.clipBufferSeconds === 30 || source.app?.clipBufferSeconds === 60 ? source.app.clipBufferSeconds : 0,
       lastSession: migrateLastSession(source.app?.lastSession),
     },
+    profile: sanitizeProfileSettings(source.profile, DEFAULT_SETTINGS.profile),
     peers: { ...(source.peers ?? {}) },
   };
 }

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod audio_capture;
 mod media;
 mod network;
@@ -7,6 +8,7 @@ mod shell;
 mod storage;
 mod updater;
 
+use activity::ActivityTracker;
 use audio_capture::SystemAudio;
 use chrono::Local;
 use network::Network;
@@ -19,7 +21,9 @@ use tauri::{
     webview::PageLoadEvent,
 };
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 use updater::Updater;
+use url::Url;
 
 #[tauri::command]
 async fn only_request(
@@ -27,6 +31,7 @@ async fn only_request(
     window: WebviewWindow,
     network: State<'_, Arc<Network>>,
     storage: State<'_, Arc<Storage>>,
+    tracker: State<'_, Arc<ActivityTracker>>,
     updater: State<'_, Updater>,
     method: String,
     payload: Value,
@@ -52,7 +57,48 @@ async fn only_request(
                     update_app.state::<Updater>().check(&update_app).await;
                 });
             }
+            if settings["profile"]["shareActivity"] != previous["profile"]["shareActivity"]
+                || settings["profile"]["shareMusic"] != previous["profile"]["shareMusic"]
+            {
+                let poll_app = app.clone();
+                let poll_tracker = Arc::clone(tracker.inner());
+                let share_activity = settings["profile"]["shareActivity"] == true;
+                let share_music = settings["profile"]["shareMusic"] == true;
+                tauri::async_runtime::spawn(async move {
+                    if let Ok((snapshot, _)) = tokio::task::spawn_blocking(move || {
+                        poll_tracker.poll(share_activity, share_music)
+                    })
+                    .await
+                    {
+                        shell::emit(&poll_app, "event:local-activity", &snapshot.to_json());
+                    }
+                });
+            }
             settings
+        }
+        "openExternal" => {
+            let raw = string(&payload).trim();
+            let opened = Url::parse(raw)
+                .ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+                .is_some_and(|url| app.opener().open_url(url.as_str(), None::<&str>).is_ok());
+            json!(opened)
+        }
+        "getLocalActivity" => {
+            let settings = storage.settings();
+            let share_activity = settings["profile"]["shareActivity"] == true;
+            let share_music = settings["profile"]["shareMusic"] == true;
+            let poll_tracker = Arc::clone(tracker.inner());
+            let (snapshot, changed) = tokio::task::spawn_blocking(move || {
+                poll_tracker.poll(share_activity, share_music)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            let json_snapshot = snapshot.to_json();
+            if changed {
+                shell::emit(&app, "event:local-activity", &json_snapshot);
+            }
+            json_snapshot
         }
         "testShortcut" => shell::test_shortcut(&app, string(&payload)),
         "takePendingInvite" => json!(
@@ -239,7 +285,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     std::fs::create_dir_all(&profile)?;
     let storage = Arc::new(Storage::new(profile.clone()));
+    let tracker = Arc::new(ActivityTracker::default());
     app.manage(Arc::clone(&storage));
+    app.manage(Arc::clone(&tracker));
     app.manage(shell::Shell::new(isolated));
     app.manage(Updater::new());
     app.manage(SystemAudio::default());
@@ -304,6 +352,30 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let updater_storage = Arc::clone(&storage);
     app.state::<Updater>().start(app.handle(), move || {
         updater_storage.settings()["app"]["checkUpdates"] == true
+    });
+    let activity_storage = Arc::clone(&storage);
+    let activity_tracker = Arc::clone(&tracker);
+    let activity_app = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        let mut first = true;
+        loop {
+            if !first {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            first = false;
+            let settings = activity_storage.settings();
+            let share_activity = settings["profile"]["shareActivity"] == true;
+            let share_music = settings["profile"]["shareMusic"] == true;
+            let tracker_ref = Arc::clone(&activity_tracker);
+            if let Ok((snapshot, changed)) = tokio::task::spawn_blocking(move || {
+                tracker_ref.poll(share_activity, share_music)
+            })
+            .await
+                && changed
+            {
+                shell::emit(&activity_app, "event:local-activity", &snapshot.to_json());
+            }
+        }
     });
     tauri::async_runtime::spawn(async move {
         loop {

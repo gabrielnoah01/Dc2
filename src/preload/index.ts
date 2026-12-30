@@ -46,6 +46,9 @@ const api: OnlyApi = {
   testShortcut: (accelerator) => ipcRenderer.invoke(IPC.testShortcut, accelerator),
   decideJoin: (id, accept) => ipcRenderer.invoke(IPC.decideJoin, id, accept),
   listJoinRequests: () => ipcRenderer.invoke(IPC.listJoinRequests),
+  openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url),
+  getLocalActivity: () => ipcRenderer.invoke(IPC.getLocalActivity),
+  updateProfilePresence: (payload) => ipcRenderer.invoke(IPC.updateProfilePresence, payload),
 
   onParticipants: (handler) => subscribe(IPC_EVENT.participants, handler),
   onPin: handler => subscribe(IPC_EVENT.pin, handler),
@@ -66,6 +69,7 @@ const api: OnlyApi = {
   onConnection: (handler) => subscribe(IPC_EVENT.connection, handler),
   onManagedIce: (handler) => subscribe(IPC_EVENT.managedIce, handler),
   onInviteActivated: (handler) => subscribe(IPC_EVENT.inviteActivated, handler),
+  onLocalActivity: (handler) => subscribe(IPC_EVENT.localActivity, handler),
 };
 
 contextBridge.exposeInMainWorld('only', api);

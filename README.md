@@ -146,8 +146,15 @@ O núcleo Rust recebe chat e sinalização pelo WebSocket e os entrega ao render
 O WebRTC continua responsável pela voz e pelo vídeo. No Windows, o seletor do
 WebView2 escolhe o monitor ou a janela e oferece as opções de áudio da fonte.
 
-## Conversa e clipes
+## Conversa, perfil e clipes
 
+- Em **Configurações → Perfil**, personalize seu avatar (imagem do PC ou estilos prontos),
+  bio, status de presença (`Online`, `Ausente`, `Ocupado`, `Invisível`), frase de status,
+  pronomes e cor do banner do cartão.
+- A detecção automática de atividade identifica jogos famosos (Roblox, Minecraft, VALORANT,
+  League of Legends, CS2, Fortnite, GTA V, FiveM e mais de 100 títulos), músicas tocando no
+  Spotify e apps criativos, com chaves de privacidade no Perfil.
+- Links enviados no chat (e na bio) ficam clicáveis e abrem com segurança no navegador padrão.
 - Use **Responder** em uma mensagem para citá-la. O anfitrião pode manter
   uma mensagem fixada no topo do chat enquanto a sala estiver aberta.
 - Nas transmissões com som, **Só áudio** pausa o vídeo e continua a reprodução

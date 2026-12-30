@@ -251,6 +251,16 @@ impl Network {
                 }
                 Value::Null
             }
+            "updateProfilePresence" => {
+                if let Some(host) = self.host() {
+                    host.update_profile(&payload);
+                } else if payload.is_object() {
+                    let mut message = payload;
+                    message["type"] = json!("profile:update");
+                    self.send_guest(&message);
+                }
+                Value::Null
+            }
             "setScreenShare" => {
                 let active = arg(&payload, "active") == true;
                 if let Some(host) = self.host() {
@@ -1162,6 +1172,72 @@ mod tests {
         );
         assert!(host.kick(guest_id));
         next(&mut guest, "room:kicked").await;
+        host.stop();
+    }
+
+    #[tokio::test]
+    async fn profile_and_activity_updates_propagate_and_sanitize() {
+        let (events, _observed) = mpsc::unbounded_channel();
+        let emit: Emit = Arc::new(move |event, value| {
+            let _ = events.send((event.to_owned(), value));
+        });
+        let data: Data = Arc::new(|op, _| match op {
+            "settings" => json!({"security":{"approval":"auto"},"network":{"mesh":false}}),
+            "history" => json!([]),
+            _ => Value::Null,
+        });
+        let host = Host::start(0, "RoomTok".to_owned(), "Anfitriao".to_owned(), emit, data)
+            .await
+            .unwrap();
+        host.update_profile(&json!({
+            "profile": {
+                "avatar": "preset:aurora",
+                "bio": "Jogando com amigos",
+                "status": "online",
+                "accentColor": "violet"
+            },
+            "activity": { "kind": "playing", "name": "Roblox", "startedAt": 1700000000000u64 },
+            "listening": { "kind": "listening", "name": "Spotify", "details": "Daft Punk - Instant Crush" }
+        }));
+
+        let address = format!("ws://127.0.0.1:{}", host.port);
+        let (mut guest, _) = connect_async(&address).await.unwrap();
+        hello(&mut guest, "RoomTok", "Convidado").await;
+        let accepted = next(&mut guest, "join:accepted").await;
+        assert_eq!(accepted["participants"][0]["profile"]["avatar"], "preset:aurora");
+        assert_eq!(accepted["participants"][0]["activity"]["name"], "Roblox");
+        assert_eq!(
+            accepted["participants"][0]["listening"]["details"],
+            "Daft Punk - Instant Crush"
+        );
+
+        guest
+            .send(text(&json!({
+                "type": "profile:update",
+                "profile": {
+                    "avatar": "data:image/svg+xml;base64,PHN2Zz4=",
+                    "bio": "Curto FPS",
+                    "pronouns": "ele/dele",
+                    "status": "busy"
+                },
+                "activity": { "kind": "playing", "name": "VALORANT" }
+            })))
+            .await
+            .unwrap();
+
+        loop {
+            let update = next(&mut guest, "presence:update").await;
+            let people = update["participants"].as_array().unwrap();
+            if let Some(person) = people.iter().find(|p| p["username"] == "Convidado")
+                && person["activity"]["name"] == "VALORANT"
+            {
+                assert!(person["profile"].get("avatar").is_none());
+                assert_eq!(person["profile"]["bio"], "Curto FPS");
+                assert_eq!(person["profile"]["pronouns"], "ele/dele");
+                assert_eq!(person["profile"]["status"], "busy");
+                break;
+            }
+        }
         host.stop();
     }
 

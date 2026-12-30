@@ -1,4 +1,5 @@
 import type { ApprovalMode, Settings } from './settings';
+import type { LocalActivityState, ParticipantProfile, UserActivity } from './profile';
 import {
   ChatMessage,
   ChatQuote,
@@ -143,6 +144,9 @@ export const IPC = {
   testShortcut: 'settings:test-shortcut',
   decideJoin: 'session:decide-join',
   listJoinRequests: 'session:join-requests',
+  openExternal: 'shell:open-external',
+  getLocalActivity: 'activity:get',
+  updateProfilePresence: 'session:update-profile',
 } as const;
 
 export const IPC_EVENT = {
@@ -165,6 +169,7 @@ export const IPC_EVENT = {
   joinRequests: 'event:join-requests',
   joinPending: 'event:join-pending',
   windowActivity: 'event:window-activity',
+  localActivity: 'event:local-activity',
 } as const;
 
 /**
@@ -276,6 +281,16 @@ export interface OnlyApi {
   decideJoin(id: string, accept: boolean): Promise<boolean>;
   /** Fila atual, para a tela do host já abrir com o que está pendente. */
   listJoinRequests(): Promise<JoinRequest[]>;
+  /** Abre um link HTTP(S) no navegador padrão do sistema. */
+  openExternal(url: string): Promise<boolean>;
+  /** Consulta imediatamente a atividade detectada no PC (jogo / Spotify / app). */
+  getLocalActivity(): Promise<LocalActivityState>;
+  /** Atualiza perfil/atividade do participante na sala atual. */
+  updateProfilePresence(payload: {
+    profile?: ParticipantProfile;
+    activity?: UserActivity | null;
+    listening?: UserActivity | null;
+  }): Promise<void>;
 
   onParticipants(handler: (participants: Participant[]) => void): () => void;
   onChat(handler: (message: ChatMessage) => void): () => void;
@@ -299,6 +314,7 @@ export interface OnlyApi {
   onConnection(handler: (info: ConnectionUpdate) => void): () => void;
   onManagedIce(handler: (servers: RTCIceServer[]) => void): () => void;
   onInviteActivated(handler: () => void): () => void;
+  onLocalActivity(handler: (activity: LocalActivityState) => void): () => void;
 }
 
 /** Imagem já comprimida pelo remetente, pronta para viajar. */

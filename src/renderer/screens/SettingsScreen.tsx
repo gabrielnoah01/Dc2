@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { useSettings } from '../state/settings';
+import { useSettings, type SettingsTab } from '../state/settings';
 import { Row, Section, Select, ShortcutInput, Slider, Toggle } from '../components/controls';
 import { MicrophonePreview } from '../components/MicrophonePreview';
 import { IceServerEditor } from '../components/IceServerEditor';
+import { ProfileSettingsTab } from '../components/ProfileSettingsTab';
 import { MAX_USERNAME_LENGTH } from '@shared/constants';
 import type { ConversationSummary, UpdateStatus } from '@shared/ipc';
 import { Icon } from '../components/Icons';
@@ -35,9 +36,8 @@ function describeUpdate(status: UpdateStatus): string {
   }
 }
 
-type Tab = 'audio' | 'chat' | 'shortcuts' | 'screen' | 'people' | 'network' | 'app';
-
-const TABS: { id: Tab; label: string; icon: typeof Icon.mic }[] = [
+const TABS: { id: SettingsTab; label: string; icon: typeof Icon.mic }[] = [
+  { id: 'profile', label: 'Perfil', icon: Icon.user },
   { id: 'audio', label: 'Voz e áudio', icon: Icon.mic },
   { id: 'chat', label: 'Chat e histórico', icon: Icon.chat },
   { id: 'shortcuts', label: 'Atalhos', icon: Icon.enter },
@@ -48,7 +48,8 @@ const TABS: { id: Tab; label: string; icon: typeof Icon.mic }[] = [
 ];
 
 export default function SettingsScreen({ update, onClose }: { update: UpdateStatus; onClose(): void }) {
-  const [tab, setTab] = useState<Tab>('audio');
+  const tab = useSettings((s) => s.activeTab);
+  const setTab = useSettings((s) => s.setActiveTab);
   const [checkedUpdates, setCheckedUpdates] = useState(false);
   const [updateActionFailed, setUpdateActionFailed] = useState(false);
   const settings = useSettings((s) => s.settings);
@@ -110,6 +111,7 @@ export default function SettingsScreen({ update, onClose }: { update: UpdateStat
 
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 lg:px-8">
           <div className="mx-auto flex max-w-3xl flex-col gap-4">
+            {tab === 'profile' && <ProfileSettingsTab />}
             {tab === 'audio' && <AudioTab />}
             {tab === 'chat' && <ChatTab />}
             {tab === 'shortcuts' && <ShortcutsTab />}

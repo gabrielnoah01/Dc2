@@ -7,11 +7,16 @@
  * precisa conhecer o endereço de outro.
  */
 
+import type { ParticipantProfile, UserActivity } from './profile';
+
 export interface Participant {
   id: string;
   username: string;
   isHost: boolean;
   clipBuffer?: boolean;
+  profile?: ParticipantProfile;
+  activity?: UserActivity | null;
+  listening?: UserActivity | null;
 }
 
 /**
@@ -106,6 +111,12 @@ export function matchesHistory(message: ChatMessage, term: string): boolean {
 
 export type ClientMessage =
   | { type: 'room:clip-buffer'; active: boolean }
+  | {
+      type: 'profile:update';
+      profile?: ParticipantProfile;
+      activity?: UserActivity | null;
+      listening?: UserActivity | null;
+    }
   | { type: 'chat:search'; requestId: string; query: HistoryQuery }
   | { type: 'join'; token: string; username: string; protocol?: number }
   | {

@@ -497,6 +497,70 @@ fn sanitize_settings(settings: &mut Value, defaults: &Value) {
                 .then(|| json!({ "url": url, "username": string(&server["username"]), "credential": string(&server["credential"]) }))
         }).take(8).collect();
     settings["network"]["iceServers"] = json!(servers);
+    sanitize_profile_settings(&mut settings["profile"], &defaults["profile"]);
+}
+
+const PRESENCE_STATUSES: [&str; 4] = ["online", "away", "busy", "invisible"];
+const ACCENT_PRESETS: [&str; 8] = [
+    "indigo", "violet", "cyan", "emerald", "rose", "amber", "crimson", "slate",
+];
+const AVATAR_PRESETS: [&str; 8] = [
+    "preset:aurora",
+    "preset:nebula",
+    "preset:forest",
+    "preset:sunset",
+    "preset:midnight",
+    "preset:volt",
+    "preset:sakura",
+    "preset:crimson",
+];
+
+fn sanitize_profile_settings(profile: &mut Value, defaults: &Value) {
+    let avatar = string(&profile["avatar"]);
+    let valid_avatar = avatar.is_empty()
+        || AVATAR_PRESETS.contains(&avatar)
+        || (avatar.len() <= 220_000
+            && (avatar.starts_with("data:image/webp;base64,")
+                || avatar.starts_with("data:image/png;base64,")
+                || avatar.starts_with("data:image/jpeg;base64,")));
+    if !valid_avatar {
+        profile["avatar"] = defaults["avatar"].clone();
+    }
+    let bio: String = string(&profile["bio"])
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .take(190)
+        .collect();
+    profile["bio"] = json!(bio);
+    let custom_status: String = string(&profile["customStatus"])
+        .replace(['\r', '\n', '\t'], " ")
+        .chars()
+        .take(60)
+        .collect();
+    profile["customStatus"] = json!(custom_status);
+    let pronouns: String = string(&profile["pronouns"])
+        .replace(['\r', '\n', '\t'], " ")
+        .chars()
+        .take(24)
+        .collect();
+    profile["pronouns"] = json!(pronouns);
+    if !PRESENCE_STATUSES.contains(&string(&profile["status"])) {
+        profile["status"] = defaults["status"].clone();
+    }
+    let accent = string(&profile["accentColor"]);
+    let valid_hex = accent.len() == 7
+        && accent.starts_with('#')
+        && accent[1..].bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !ACCENT_PRESETS.contains(&accent) && !valid_hex {
+        profile["accentColor"] = defaults["accentColor"].clone();
+    }
+    if !profile["shareActivity"].is_boolean() {
+        profile["shareActivity"] = defaults["shareActivity"].clone();
+    }
+    if !profile["shareMusic"].is_boolean() {
+        profile["shareMusic"] = defaults["shareMusic"].clone();
+    }
 }
 
 pub fn string(value: &Value) -> &str {

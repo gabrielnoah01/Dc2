@@ -1,13 +1,24 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { matchesHistory, type HistoryPage, type Attachment, type ChatMessage, type ChatQuote } from '@shared/protocol';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  matchesHistory,
+  type HistoryPage,
+  type Attachment,
+  type ChatMessage,
+  type ChatQuote,
+  type Participant,
+} from '@shared/protocol';
 import { MAX_CHAT_LENGTH } from '@shared/constants';
 import type { ChatPayload, OutgoingAttachment } from '@shared/ipc';
 import { useSettings } from '../state/settings';
 import { compressImage } from '../image';
 import { Icon } from './Icons';
+import { Avatar } from './Avatar';
+import { ChatText } from './ChatText';
+import { ProfileCard } from './ProfileCard';
 
 interface Props {
   messages: ChatMessage[];
+  participants: Participant[];
   selfId: string;
   /** Com alguém compartilhando tela o chat cede espaço para o vídeo. */
   compact: boolean;
@@ -16,7 +27,7 @@ interface Props {
   pin: ChatQuote | null;
 }
 
-export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, onSend, isHost, pin }: Props) {
+export const ChatPanel = memo(function ChatPanel({ messages, participants, selfId, compact, onSend, isHost, pin }: Props) {
   const [draft, setDraft] = useState('');
   const [reply, setReply] = useState<ChatMessage | null>(null);
   const composer = useRef<HTMLInputElement>(null);
@@ -25,6 +36,21 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  const [inspectingId, setInspectingId] = useState<string | null>(null);
+
+  const participantLookup = useMemo(() => {
+    const byId = new Map<string, Participant>();
+    const byName = new Map<string, Participant>();
+    for (const person of participants) {
+      byId.set(person.id, person);
+      byName.set(person.username.toLowerCase(), person);
+    }
+    return { byId, byName };
+  }, [participants]);
+
+  const inspectedParticipant = inspectingId
+    ? participantLookup.byId.get(inspectingId) ?? null
+    : null;
 
   const chat = useSettings((s) => s.settings.chat);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -197,19 +223,26 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
             {!compact && <p className="text-sm text-slate-400">Envie uma mensagem ou arraste uma imagem para cá.</p>}
           </div>
         )}
-        {(context ?? (results ? [] : messages)).map((message) => (
-          <MessageRow
-            key={message.id}
-            selected={!!context && message.id === anchor}
-            message={message}
-            isOwn={message.fromId === selfId}
-            onOpen={setLightbox}
-            onJump={message.reply ? jumpTo : undefined}
-            onReply={beginReply}
-            onPin={isHost ? setPin : undefined}
-            pinned={message.id === pin?.id}
-          />
-        ))}
+        {(context ?? (results ? [] : messages)).map((message) => {
+          const author =
+            participantLookup.byId.get(message.fromId) ??
+            participantLookup.byName.get(message.username.toLowerCase());
+          return (
+            <MessageRow
+              key={message.id}
+              selected={!!context && message.id === anchor}
+              message={message}
+              author={author}
+              isOwn={message.fromId === selfId}
+              onOpen={setLightbox}
+              onInspect={author ? () => setInspectingId(author.id) : undefined}
+              onJump={message.reply ? jumpTo : undefined}
+              onReply={beginReply}
+              onPin={isHost ? setPin : undefined}
+              pinned={message.id === pin?.id}
+            />
+          );
+        })}
         <div ref={bottomRef} />
       </div>
 
@@ -304,17 +337,45 @@ export const ChatPanel = memo(function ChatPanel({ messages, selfId, compact, on
           />
         </div>
       )}
+
+      {inspectedParticipant && (
+        <div
+          className="scrim z-40"
+          onClick={() => setInspectingId(null)}
+        >
+          <div className="w-full max-w-xs animate-pop-in" onClick={(event) => event.stopPropagation()}>
+            <ProfileCard
+              username={inspectedParticipant.username}
+              profile={inspectedParticipant.profile}
+              activity={inspectedParticipant.activity}
+              listening={inspectedParticipant.listening}
+              isHost={inspectedParticipant.isHost}
+              isSelf={inspectedParticipant.id === selfId}
+              clipBuffer={inspectedParticipant.clipBuffer}
+              footer={
+                <div className="flex justify-end">
+                  <button className="btn-ghost px-3 py-1 text-xs" onClick={() => setInspectingId(null)}>
+                    Fechar
+                  </button>
+                </div>
+              }
+            />
+          </div>
+        </div>
+      )}
     </section>
   );
 });
 
 const messageTime = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
-const MessageRow = memo(function MessageRow({ message, selected, isOwn, onOpen, onJump, onReply, onPin, pinned }: {
+const MessageRow = memo(function MessageRow({ message, author, selected, isOwn, onOpen, onInspect, onJump, onReply, onPin, pinned }: {
   message: ChatMessage;
+  author?: Participant;
   selected: boolean;
   isOwn: boolean;
   onOpen(dataUrl: string): void;
+  onInspect?(): void;
   onJump?(id: string): void;
   onReply(message: ChatMessage): void;
   onPin?(id: string | null): void;
@@ -323,12 +384,30 @@ const MessageRow = memo(function MessageRow({ message, selected, isOwn, onOpen, 
   const sentAt = new Date(message.ts);
   return (
     <div id={'chat-' + message.id} tabIndex={-1} className={`flex items-start gap-3 rounded-lg px-2 py-2 text-sm leading-relaxed hover:bg-ink-800 ${selected ? 'bg-ink-800 ring-1 ring-accent' : ''}`}>
-      <span aria-hidden="true" className="surface-icon h-8 w-8 rounded-lg font-semibold">
-        {message.username.slice(0, 1).toUpperCase()}
-      </span>
-      <div className="min-w-0">
+      <button
+        type="button"
+        onClick={onInspect}
+        disabled={!onInspect}
+        className="shrink-0 rounded-lg transition-transform hover:scale-105 disabled:cursor-default disabled:hover:scale-100"
+        title={onInspect ? `Ver perfil de ${message.username}` : undefined}
+      >
+        <Avatar
+          username={message.username}
+          avatar={author?.profile?.avatar}
+          accentColor={author?.profile?.accentColor}
+          size="sm"
+        />
+      </button>
+      <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className={`truncate font-semibold ${isOwn ? 'text-accent' : 'text-slate-100'}`}>{message.username}</span>
+          <button
+            type="button"
+            onClick={onInspect}
+            disabled={!onInspect}
+            className={`truncate font-semibold hover:underline disabled:cursor-default disabled:no-underline ${isOwn ? 'text-accent' : 'text-slate-100'}`}
+          >
+            {message.username}
+          </button>
           <span className="shrink-0 text-xs tabular-nums text-slate-400">
             {Number.isNaN(sentAt.getTime()) ? '' : messageTime.format(sentAt)}
           </span>
@@ -336,7 +415,9 @@ const MessageRow = memo(function MessageRow({ message, selected, isOwn, onOpen, 
         {message.reply && <button className="block max-w-full truncate border-l border-accent pl-2 text-left text-xs text-slate-400"
           onClick={() => onJump?.(message.reply!.id)}>{message.reply.username} · {message.reply.text}</button>}
         {message.text && (
-          <p className="whitespace-pre-wrap break-words text-slate-300">{message.text}</p>
+          <p className="whitespace-pre-wrap break-words text-slate-300">
+            <ChatText text={message.text} />
+          </p>
         )}
         {message.attachment && (
           <AttachmentView messageId={message.id} attachment={message.attachment} onOpen={onOpen} />

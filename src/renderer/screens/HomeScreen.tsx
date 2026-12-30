@@ -3,9 +3,13 @@ import { useSession } from '../state/store';
 import { APP_NAME, DEFAULT_PORT, MAX_USERNAME_LENGTH } from '@shared/constants';
 import { DOMAIN_RELAY_HOST } from '@shared/domainRelay';
 import { useSettings } from '../state/settings';
+import { useLocalActivity } from '../state/activity';
+import { formatActivityLine } from '@shared/profile';
 import type { ConversationSummary } from '@shared/ipc';
 import { inviteLabel, parseInvite } from '@shared/inviteLink';
 import { Logo } from '../components/Logo';
+import { Avatar } from '../components/Avatar';
+import { ActivityIcon } from '../components/ProfileCard';
 import { Dropdown } from '../components/Dropdown';
 import { Icon } from '../components/Icons';
 import { Connecting, type ConnectionMode } from '../components/Connecting';
@@ -28,6 +32,7 @@ export function HomeScreen({ prepareRoom, incomingInvite, onInviteShown }: {
   const settingsLoaded = useSettings((s) => s.loaded);
   const setSettingsOpen = useSettings((s) => s.setOpen);
   const saveSettings = useSettings((s) => s.save);
+  const localActivity = useLocalActivity((s) => s.activity);
 
   const [mode, setMode] = useState<'create' | 'join'>('create');
   const [connectingMode, setConnectingMode] = useState<ConnectionMode>('create');
@@ -146,8 +151,37 @@ export function HomeScreen({ prepareRoom, incomingInvite, onInviteShown }: {
       {busy && <Connecting mode={connectingMode} />}
 
       <div className="mx-auto flex min-h-full max-w-[74rem] flex-col px-6 lg:px-10">
-        <div className="flex justify-end pt-4 [@media(max-height:670px)]:pt-3">
-          <button className="btn-ghost gap-2 px-3 text-xs" onClick={() => setSettingsOpen(true)}>
+        <div className="flex items-center justify-end gap-2 pt-4 [@media(max-height:670px)]:pt-3">
+          <button
+            className="flex max-w-[18rem] items-center gap-2.5 rounded-xl border border-ink-600 bg-ink-900/90 py-1.5 pl-1.5 pr-3 text-left transition-colors hover:border-accent/50 hover:bg-ink-800"
+            onClick={() => setSettingsOpen(true, 'profile')}
+            title="Personalizar avatar, bio, status e atividade"
+          >
+            <Avatar
+              username={name || settings.app.username || 'Only'}
+              avatar={settings.profile.avatar}
+              accentColor={settings.profile.accentColor}
+              status={settings.profile.status}
+              showStatus
+              size="sm"
+            />
+            <span className="min-w-0">
+              <span className="block truncate text-xs font-semibold text-slate-100">
+                {name.trim() || settings.app.username || 'Seu perfil'}
+              </span>
+              {localActivity.primary && settings.profile.status !== 'invisible' ? (
+                <span className="flex items-center gap-1 truncate text-[11px] text-accent">
+                  <ActivityIcon kind={localActivity.primary.kind} size={11} className="shrink-0" />
+                  <span className="truncate">{formatActivityLine(localActivity.primary)}</span>
+                </span>
+              ) : (
+                <span className="block truncate text-[11px] text-slate-400">
+                  {settings.profile.customStatus || 'Editar perfil'}
+                </span>
+              )}
+            </span>
+          </button>
+          <button className="btn-ghost gap-2 px-3 text-xs" onClick={() => setSettingsOpen(true, 'audio')}>
             <Icon.settings size={15} />
             Configurações
           </button>

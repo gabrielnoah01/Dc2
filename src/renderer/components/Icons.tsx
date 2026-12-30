@@ -166,4 +166,55 @@ export const Icon = {
       <path d="M18 6 6 18M6 6l12 12" />
     </Svg>
   ),
+  user: (props: Props) => (
+    <Svg {...props}>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M5 20a7 7 0 0 1 14 0" />
+    </Svg>
+  ),
+  gamepad: (props: Props) => (
+    <Svg {...props}>
+      <rect x="2" y="6" width="20" height="12" rx="4" />
+      <path d="M6 12h4M8 10v4" />
+      <circle cx="16.5" cy="10.5" r="0.8" fill="currentColor" />
+      <circle cx="18.5" cy="13" r="0.8" fill="currentColor" />
+    </Svg>
+  ),
+  music: (props: Props) => (
+    <Svg {...props}>
+      <path d="M9 18V5l12-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="16" r="3" />
+    </Svg>
+  ),
+  sparkles: (props: Props) => (
+    <Svg {...props}>
+      <path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z" />
+      <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+    </Svg>
+  ),
+  play: (props: Props) => (
+    <Svg {...props}>
+      <polygon points="6 4 20 12 6 20 6 4" />
+    </Svg>
+  ),
+  upload: (props: Props) => (
+    <Svg {...props}>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <path d="m17 8-5-5-5 5M12 3v12" />
+    </Svg>
+  ),
+  externalLink: (props: Props) => (
+    <Svg {...props}>
+      <path d="M14 4h6v6" />
+      <path d="M10 14 20 4" />
+      <path d="M18 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
+    </Svg>
+  ),
+  refresh: (props: Props) => (
+    <Svg {...props}>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 3v6h-6" />
+    </Svg>
+  ),
 };
