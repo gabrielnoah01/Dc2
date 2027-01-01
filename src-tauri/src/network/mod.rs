@@ -138,6 +138,11 @@ impl Network {
         self.state().active.is_some()
     }
 
+    pub fn has_session_work(&self) -> bool {
+        let state = self.state();
+        state.active.is_some() || state.connecting || state.retrying || state.timer.is_some()
+    }
+
     pub fn self_id(&self) -> Option<String> {
         match self.state().active.as_ref()? {
             Active::Host(hosted) => Some(hosted.host.id.clone()),

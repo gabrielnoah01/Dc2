@@ -400,6 +400,7 @@ function ScreenTileView({
     // realmente devolve a CPU e a GPU.
     if (paused) {
       video.srcObject = null;
+      video.load();
       setLive(false);
       return;
     }
@@ -410,6 +411,7 @@ function ScreenTileView({
       setLive(false);
       video.srcObject = stream;
       if (stream) void video.play().catch(() => undefined);
+      else video.load();
     };
     // Na faixa horizontal só as miniaturas à vista precisam pintar quadros.
     const observer = pauseOffscreen
@@ -421,6 +423,7 @@ function ScreenTileView({
     return () => {
       observer?.disconnect();
       video.srcObject = null;
+      video.load();
     };
   }, [tile.stream, paused, pauseOffscreen]);
 

@@ -13,6 +13,8 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use url::Url;
 
+use crate::memory;
+use crate::network::Network;
 use crate::storage::{Storage, string};
 
 const TRAY_ID: &str = "only-tray";
@@ -24,6 +26,7 @@ pub struct Shell {
     tray_hint: AtomicBool,
     last_activity: Mutex<Option<&'static str>>,
     ptt_epoch: Arc<AtomicU64>,
+    memory_epoch: Arc<AtomicU64>,
 }
 
 impl Shell {
@@ -35,6 +38,7 @@ impl Shell {
             tray_hint: AtomicBool::new(false),
             last_activity: Mutex::new(None),
             ptt_epoch: Arc::new(AtomicU64::new(0)),
+            memory_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 }
@@ -72,12 +76,20 @@ pub fn receive_invite(app: &AppHandle, args: impl IntoIterator<Item = String>) {
         && let Some(shell) = app.try_state::<Shell>()
     {
         *shell.pending_invite.lock().unwrap() = invite;
+        if let Some(window) = app.get_webview_window("main") {
+            shell.memory_epoch.fetch_add(1, Ordering::Relaxed);
+            memory::resume_webview(&window);
+        }
         emit(app, "event:invite-activated", &Value::Null);
     }
 }
 
 pub fn reveal(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        if let Some(shell) = app.try_state::<Shell>() {
+            shell.memory_epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        memory::resume_webview(&window);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -105,6 +117,37 @@ pub fn report_activity(window: &WebviewWindow) {
             "event:window-activity",
             &json!(current),
         );
+        let epoch = state.memory_epoch.fetch_add(1, Ordering::Relaxed) + 1;
+        if current == "hidden" {
+            memory::set_low_memory_mode(window, true);
+            let app = window.app_handle().clone();
+            let memory_epoch = Arc::clone(&state.memory_epoch);
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1800)).await;
+                if memory_epoch.load(Ordering::Relaxed) != epoch {
+                    return;
+                }
+                let Some(main) = app.get_webview_window("main") else {
+                    return;
+                };
+                if activity(&main) != "hidden" {
+                    return;
+                }
+                let busy = app
+                    .try_state::<Arc<Network>>()
+                    .is_some_and(|net| net.has_session_work());
+                if !busy && !main.is_visible().unwrap_or(true) {
+                    memory::suspend_idle_webview(&main);
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    if memory_epoch.load(Ordering::Relaxed) != epoch {
+                        return;
+                    }
+                }
+                let _ = tokio::task::spawn_blocking(memory::trim_process_tree).await;
+            });
+        } else if previous == Some("hidden") {
+            memory::resume_webview(window);
+        }
     }
 }
 

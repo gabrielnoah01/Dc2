@@ -44,6 +44,36 @@ interface SessionState {
   setJoinPending(reason: string | null): void;
 }
 
+const MAX_SESSION_MESSAGES = 300;
+/** Quantas imagens mantêm o `dataUrl` em RAM ao mesmo tempo; as mais antigas voltam sob demanda ao clicar. */
+const MAX_INLINE_ATTACHMENTS = 8;
+
+function pruneSessionMessages(messages: ChatMessage[], keepAttachmentId?: string): ChatMessage[] {
+  const trimmed = messages.slice(-MAX_SESSION_MESSAGES);
+  let keptImages = 0;
+  let changed = trimmed.length !== messages.length;
+
+  const result = new Array<ChatMessage>(trimmed.length);
+  for (let i = trimmed.length - 1; i >= 0; i -= 1) {
+    const message = trimmed[i];
+    if (message.attachment?.dataUrl) {
+      const keep = message.id === keepAttachmentId || keptImages < MAX_INLINE_ATTACHMENTS;
+      if (keep) {
+        if (message.id !== keepAttachmentId) keptImages += 1;
+        result[i] = message;
+      } else {
+        changed = true;
+        const { dataUrl: _evicted, ...meta } = message.attachment;
+        result[i] = { ...message, attachment: meta };
+      }
+    } else {
+      result[i] = message;
+    }
+  }
+
+  return changed ? result : messages;
+}
+
 const EMPTY = {
   role: null as Role,
   selfId: '',
@@ -90,7 +120,7 @@ export const useSession = create<SessionState>((set) => ({
   setParticipants: (participants) => set({ participants }),
 
   addMessage: (message) =>
-    set((state) => ({ messages: [...state.messages, message].slice(-500) })),
+    set((state) => ({ messages: pruneSessionMessages([...state.messages, message]) })),
 
   setHistory: (messages) =>
     set((state) => {
@@ -98,15 +128,20 @@ export const useSession = create<SessionState>((set) => ({
       // duplicar e mantém a ordem cronológica.
       const known = new Set(state.messages.map((message) => message.id));
       const merged = [...messages.filter((message) => !known.has(message.id)), ...state.messages];
-      return { messages: merged.sort((a, b) => a.ts - b.ts).slice(-500) };
+      return {
+        messages: pruneSessionMessages(merged.sort((a, b) => a.ts - b.ts)),
+      };
     }),
 
   setAttachmentData: (messageId, dataUrl) =>
     set((state) => ({
-      messages: state.messages.map((message) =>
-        message.id === messageId && message.attachment
-          ? { ...message, attachment: { ...message.attachment, dataUrl: dataUrl ?? undefined } }
-          : message,
+      messages: pruneSessionMessages(
+        state.messages.map((message) =>
+          message.id === messageId && message.attachment
+            ? { ...message, attachment: { ...message.attachment, dataUrl: dataUrl ?? undefined } }
+            : message,
+        ),
+        dataUrl ? messageId : undefined,
       ),
     })),
 

@@ -10,6 +10,7 @@ import {
 import { MAX_CHAT_LENGTH } from '@shared/constants';
 import type { ChatPayload, OutgoingAttachment } from '@shared/ipc';
 import { useSettings } from '../state/settings';
+import { useWindowActivity } from '../state/windowActivity';
 import { compressImage } from '../image';
 import { Icon } from './Icons';
 import { Avatar } from './Avatar';
@@ -27,6 +28,8 @@ interface Props {
   pin: ChatQuote | null;
 }
 
+const VISIBLE_WINDOW_STEP = 60;
+
 export const ChatPanel = memo(function ChatPanel({ messages, participants, selfId, compact, onSend, isHost, pin }: Props) {
   const [draft, setDraft] = useState('');
   const [reply, setReply] = useState<ChatMessage | null>(null);
@@ -37,6 +40,20 @@ export const ChatPanel = memo(function ChatPanel({ messages, participants, selfI
   const [error, setError] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [inspectingId, setInspectingId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(VISIBLE_WINDOW_STEP);
+  const windowHidden = useWindowActivity() === 'hidden';
+
+  const hiddenCount = Math.max(0, messages.length - visibleLimit);
+  const visibleMessages = useMemo(
+    () => (hiddenCount > 0 ? messages.slice(-visibleLimit) : messages),
+    [messages, visibleLimit, hiddenCount],
+  );
+
+  // Quando a janela vai para a bandeja, volta a janela de renderização para o
+  // padrão enxuto (60 mensagens) para liberar nós DOM e bitmaps antigos.
+  useEffect(() => {
+    if (windowHidden) setVisibleLimit(VISIBLE_WINDOW_STEP);
+  }, [windowHidden]);
 
   const participantLookup = useMemo(() => {
     const byId = new Map<string, Participant>();
@@ -156,6 +173,17 @@ export const ChatPanel = memo(function ChatPanel({ messages, participants, selfI
       row.focus({ preventScroll: true });
       return;
     }
+    const index = messages.findIndex((message) => message.id === id);
+    if (index >= 0) {
+      const needed = messages.length - index + 10;
+      setVisibleLimit((current) => Math.max(current, needed));
+      window.requestAnimationFrame(() => {
+        const target = document.getElementById('chat-' + id);
+        target?.scrollIntoView({ block: 'center' });
+        target?.focus({ preventScroll: true });
+      });
+      return;
+    }
     setSearchOpen(true);
     void search(id);
   }
@@ -223,7 +251,18 @@ export const ChatPanel = memo(function ChatPanel({ messages, participants, selfI
             {!compact && <p className="text-sm text-slate-400">Envie uma mensagem ou arraste uma imagem para cá.</p>}
           </div>
         )}
-        {(context ?? (results ? [] : messages)).map((message) => {
+        {!results && !context && hiddenCount > 0 && (
+          <div className="mb-2 flex justify-center">
+            <button
+              type="button"
+              className="btn-ghost px-3 py-1 text-xs"
+              onClick={() => setVisibleLimit((current) => current + VISIBLE_WINDOW_STEP)}
+            >
+              Carregar mensagens anteriores ({hiddenCount} {hiddenCount === 1 ? 'restante' : 'restantes'})
+            </button>
+          </div>
+        )}
+        {(context ?? (results ? [] : visibleMessages)).map((message) => {
           const author =
             participantLookup.byId.get(message.fromId) ??
             participantLookup.byName.get(message.username.toLowerCase());
@@ -234,6 +273,7 @@ export const ChatPanel = memo(function ChatPanel({ messages, participants, selfI
               message={message}
               author={author}
               isOwn={message.fromId === selfId}
+              windowHidden={windowHidden}
               onOpen={setLightbox}
               onInspect={author ? () => setInspectingId(author.id) : undefined}
               onJump={message.reply ? jumpTo : undefined}
@@ -369,11 +409,12 @@ export const ChatPanel = memo(function ChatPanel({ messages, participants, selfI
 
 const messageTime = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
-const MessageRow = memo(function MessageRow({ message, author, selected, isOwn, onOpen, onInspect, onJump, onReply, onPin, pinned }: {
+const MessageRow = memo(function MessageRow({ message, author, selected, isOwn, windowHidden, onOpen, onInspect, onJump, onReply, onPin, pinned }: {
   message: ChatMessage;
   author?: Participant;
   selected: boolean;
   isOwn: boolean;
+  windowHidden: boolean;
   onOpen(dataUrl: string): void;
   onInspect?(): void;
   onJump?(id: string): void;
@@ -420,7 +461,12 @@ const MessageRow = memo(function MessageRow({ message, author, selected, isOwn, 
           </p>
         )}
         {message.attachment && (
-          <AttachmentView messageId={message.id} attachment={message.attachment} onOpen={onOpen} />
+          <AttachmentView
+            messageId={message.id}
+            attachment={message.attachment}
+            windowHidden={windowHidden}
+            onOpen={onOpen}
+          />
         )}
       </div>
       <div className="ml-auto flex shrink-0 gap-1">
@@ -431,21 +477,62 @@ const MessageRow = memo(function MessageRow({ message, author, selected, isOwn, 
   );
 });
 
+function useBlobUrl(dataUrl: string | undefined, enabled: boolean): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!dataUrl || !enabled) {
+      setUrl(null);
+      return;
+    }
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0) {
+      setUrl(dataUrl);
+      return;
+    }
+    try {
+      const header = dataUrl.slice(5, comma);
+      const mimeType = header.split(';')[0] || 'application/octet-stream';
+      const binary = atob(dataUrl.slice(comma + 1));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      const objectUrl = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+      setUrl(objectUrl);
+      return () => URL.revokeObjectURL(objectUrl);
+    } catch {
+      setUrl(dataUrl);
+      return undefined;
+    }
+  }, [dataUrl, enabled]);
+
+  return url;
+}
+
 /**
  * Imagem da mensagem. Do histórico antigo pode vir só o descritor (sem os
  * bytes) — nesse caso mostramos um marcador e buscamos sob demanda, para
  * entrar na sala não custar centenas de megabytes de fotos velhas.
+ *
+ * Quando a janela está oculta na bandeja ou a imagem sai do DOM, o `ObjectURL`
+ * é revogado para liberar o bitmap decodificado no renderer e na GPU.
  */
 function AttachmentView({
   messageId,
   attachment,
+  windowHidden,
   onOpen,
 }: {
   messageId: string;
   attachment: Attachment;
+  windowHidden: boolean;
   onOpen(dataUrl: string): void;
 }) {
   const [loading, setLoading] = useState(false);
+  const blobUrl = useBlobUrl(attachment.dataUrl, !windowHidden);
+
+  useEffect(() => {
+    if (attachment.dataUrl) setLoading(false);
+  }, [attachment.dataUrl]);
 
   if (!attachment.dataUrl) {
     return (
@@ -464,6 +551,18 @@ function AttachmentView({
     );
   }
 
+  if (windowHidden || !blobUrl) {
+    return (
+      <div
+        className="mt-1 flex items-center gap-2 rounded-lg bg-ink-800/80 px-3 py-2 text-xs text-slate-400 ring-1 ring-ink-700"
+        style={{ maxWidth: '24rem' }}
+      >
+        <Icon.image size={14} />
+        <span className="truncate">{attachment.name}</span>
+      </div>
+    );
+  }
+
   return (
     <button
       className="mt-1 block max-w-sm overflow-hidden rounded-lg ring-1 ring-ink-600 transition-all duration-200 hover:scale-[1.01] hover:ring-accent"
@@ -471,7 +570,7 @@ function AttachmentView({
       title={`${attachment.name} · ${formatSize(attachment.size)}`}
     >
       <img
-        src={attachment.dataUrl}
+        src={blobUrl}
         alt={attachment.name}
         loading="lazy"
         decoding="async"

@@ -3,6 +3,7 @@
 mod activity;
 mod audio_capture;
 mod media;
+mod memory;
 mod network;
 mod shell;
 mod storage;
@@ -185,15 +186,36 @@ async fn only_request(
                     media::hide_sharing_indicator();
                 } else {
                     app.state::<SystemAudio>().stop();
+                    memory::reclaim_after_media(&app);
                 }
             } else if method == "leave" {
                 app.state::<SystemAudio>().stop();
+                memory::reclaim_after_media(&app);
             }
-            network
+            let entering = matches!(method.as_str(), "createServer" | "joinServer");
+            let response = network
                 .inner()
                 .dispatch(&method, payload)
                 .await
-                .ok_or_else(|| "Ação desconhecida.".to_owned())?
+                .ok_or_else(|| "Ação desconhecida.".to_owned())?;
+            if entering && response["ok"] == true {
+                let poll_app = app.clone();
+                let poll_storage = Arc::clone(storage.inner());
+                let poll_tracker = Arc::clone(tracker.inner());
+                tauri::async_runtime::spawn(async move {
+                    let settings = poll_storage.settings();
+                    let share_activity = settings["profile"]["shareActivity"] == true;
+                    let share_music = settings["profile"]["shareMusic"] == true;
+                    if let Ok((snapshot, _)) = tokio::task::spawn_blocking(move || {
+                        poll_tracker.poll(share_activity, share_music)
+                    })
+                    .await
+                    {
+                        shell::emit(&poll_app, "event:local-activity", &snapshot.to_json());
+                    }
+                });
+            }
+            response
         }
     };
     Ok(response)
@@ -315,7 +337,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             response
         },
     );
-    app.manage(Arc::new(network));
+    let network = Arc::new(network);
+    app.manage(Arc::clone(&network));
 
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let window_config = app
@@ -355,14 +378,23 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     let activity_storage = Arc::clone(&storage);
     let activity_tracker = Arc::clone(&tracker);
+    let activity_network = Arc::clone(&network);
     let activity_app = app.handle().clone();
     tauri::async_runtime::spawn(async move {
         let mut first = true;
         loop {
             if !first {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                tokio::time::sleep(Duration::from_secs(60)).await;
             }
             first = false;
+            let in_session = activity_network.in_session().await;
+            let hidden = activity_app
+                .get_webview_window("main")
+                .is_none_or(|window| shell::activity(&window) == "hidden");
+            // Na bandeja fora de sala não acorda o WebView2 nem varre processos.
+            if !in_session && hidden {
+                continue;
+            }
             let settings = activity_storage.settings();
             let share_activity = settings["profile"]["shareActivity"] == true;
             let share_music = settings["profile"]["shareMusic"] == true;
