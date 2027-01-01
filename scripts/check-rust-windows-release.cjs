@@ -182,7 +182,7 @@ async function hash(file) {
   return createHash('sha512').update(await readFile(file)).digest('base64');
 }
 
-async function prepareLegacyFixture(scratch, feed, installed, profile, upgrade) {
+async function prepareLegacyFixture(scratch, feed, installed, profile, upgrade, binary) {
   const url = 'https://github.com/gabrielnoah01/Dc2/releases/download/0.1.15/';
   const legacy = join(scratch, 'Only-0.1.15-setup.exe');
   const manifest = await fetch(url + 'latest.yml', { signal: AbortSignal.timeout(30_000) });
@@ -242,7 +242,7 @@ async function main() {
     await writeManifests(base, feed.origin + '/', true);
     if (legacyMigration) {
       feed.use(baseOutput);
-      await prepareLegacyFixture(scratch, feed, installed, profile, base);
+      await prepareLegacyFixture(scratch, feed, installed, profile, base, binary);
     } else {
       assert.equal(await processExit(install(base.installer, ['/S', '/NS', '/D=' + installed])), 0);
       await access(join(installed, '.only-installed'));
