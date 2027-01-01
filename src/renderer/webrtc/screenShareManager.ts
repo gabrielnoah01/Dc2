@@ -337,6 +337,12 @@ export class ScreenShareManager {
       }
 
       if (useRustAudio) {
+        // Descarta qualquer faixa de áudio devolvida pelo seletor nativo para
+        // garantir que apenas o fluxo WASAPI sem eco da chamada seja enviado.
+        for (const stray of stream.getAudioTracks()) {
+          stream.removeTrack(stray);
+          stray.stop();
+        }
         try {
           const systemAudio = await captureNativeSystemAudio();
           if (this.stopped) {

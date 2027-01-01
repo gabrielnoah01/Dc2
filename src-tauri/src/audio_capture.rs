@@ -193,6 +193,10 @@ mod windows_impl {
                     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
                 },
             },
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                TH32CS_SNAPPROCESS,
+            },
             Threading::{CreateEventW, GetCurrentProcessId, SetEvent, WaitForSingleObject},
             Variant::VT_BLOB,
         },
@@ -331,6 +335,74 @@ mod windows_impl {
         drop(data_event);
     }
 
+    /// Localiza o PID raiz do processo `msedgewebview2.exe` filho direto do
+    /// `Only.exe`.
+    ///
+    /// No Windows, o áudio WebRTC do Tauri é reproduzido pelo processo filho
+    /// `msedgewebview2.exe` (`audio.mojom.AudioService`), que fica sob o processo
+    /// navegador do WebView2. Por causa da fronteira de job/sandbox do WebView2,
+    /// passar o PID do `Only.exe` em `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`
+    /// não exclui o `AudioService` e devolve a voz da sala em eco na transmissão.
+    /// Excluir a árvore do processo raiz `msedgewebview2.exe` elimina o eco da
+    /// chamada (inclusive se o `AudioService` reiniciar durante a transmissão) sem
+    /// afetar outros aplicativos ou outras instâncias do WebView2.
+    fn resolve_exclusion_pid() -> u32 {
+        let current_pid = unsafe { GetCurrentProcessId() };
+        let processes = snapshot_processes();
+        select_exclusion_pid(current_pid, &processes)
+    }
+
+    fn snapshot_processes() -> Vec<(u32, u32, String)> {
+        let mut list = Vec::new();
+        let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+            return list;
+        };
+        let _guard = HandleGuard(snapshot);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&ch| ch == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+                list.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+                if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                    break;
+                }
+            }
+        }
+        list
+    }
+
+    fn select_exclusion_pid(current_pid: u32, processes: &[(u32, u32, String)]) -> u32 {
+        let candidates: Vec<u32> = processes
+            .iter()
+            .filter(|&&(_, ppid, ref name)| ppid == current_pid && name == "msedgewebview2.exe")
+            .map(|&(pid, _, _)| pid)
+            .collect();
+
+        if candidates.is_empty() {
+            return current_pid;
+        }
+
+        // Prefere o processo navegador do WebView2 (que possui filhos como
+        // renderer, GPU e AudioService) caso exista mais de um filho direto.
+        candidates
+            .into_iter()
+            .max_by_key(|&candidate| {
+                processes
+                    .iter()
+                    .filter(|&&(_, ppid, _)| ppid == candidate)
+                    .count()
+            })
+            .unwrap_or(current_pid)
+    }
+
     fn activate_and_initialize() -> Result<(IAudioClient, IAudioCaptureClient, HandleGuard), String>
     {
         let activation_event = HandleGuard(
@@ -339,11 +411,12 @@ mod windows_impl {
             })?,
         );
 
+        let exclude_pid = resolve_exclusion_pid();
         let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
                 ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                    TargetProcessId: unsafe { GetCurrentProcessId() },
+                    TargetProcessId: exclude_pid,
                     ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
                 },
             },
@@ -449,6 +522,22 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::sync::atomic::AtomicUsize;
+
+        #[test]
+        fn selects_webview2_browser_root_for_loopback_exclusion() {
+            let procs = vec![
+                (6464, 9940, "only.exe".to_owned()),
+                (2836, 6464, "msedgewebview2.exe".to_owned()),
+                (32080, 2836, "msedgewebview2.exe".to_owned()),
+                (23932, 2836, "msedgewebview2.exe".to_owned()),
+                (14604, 2836, "msedgewebview2.exe".to_owned()),
+                // Outra instância de WebView2 (ex.: Windows Search) não deve ser escolhida.
+                (14840, 11792, "msedgewebview2.exe".to_owned()),
+                (15548, 14840, "msedgewebview2.exe".to_owned()),
+            ];
+            assert_eq!(select_exclusion_pid(6464, &procs), 2836);
+            assert_eq!(select_exclusion_pid(99999, &procs), 99999);
+        }
 
         #[test]
         fn wasapi_process_loopback_activates_and_captures_chunks() {
